@@ -2,10 +2,18 @@
 # Export the core first with SigLIP2 enabled, HY_V4_ARGUMENT_TAGS (wire-11)
 # and --kv-cache-dtype fp8 --engram-storage disk --speculative-method dfly21
 # --mtp-draft-tokens 3. Keep the default adaptive confidence_head_with_lc.
-# The serving equivalent is --embedding-table-storage disk --kv-cache-limit memory
-# --prefix-cache-disk ./.hy41-flash/prefix_cache --mtp-draft-tokens 3
-# (plus --memory-limit -16G on DGX Spark GB10).
-# DFly2.1 depth and FP8 KV are inherited from the exported core.
+# Context (1,048,576), FP8 KV dtype, vision, tool parser, and adaptive DFly2.1
+# verification are inherited directly from the exported core (omit --context
+# and --mtp-adaptive-verification on flare run).
+#
+# Verified CLI equivalents:
+#   RTX PRO 6000 (96 GiB GDDR7):
+#     --embedding-table-storage disk --kv-cache-limit memory
+#     --prefix-cache-disk ./.hy41-flash/prefix_cache --mtp-draft-tokens 3
+#   DGX Spark GB10 (121 GiB UMA):
+#     --embedding-table-storage disk --embedding-table-cache-size 512M
+#     --kv-cache-limit auto --prefix-cache-disk ./.hy41-flash/prefix_cache
+#     --memory-limit -10G --mtp-draft-tokens 3
 
 [server]
 host = "127.0.0.1"
@@ -13,16 +21,19 @@ port = 8000
 
 [defaults]
 embedding_table_storage = "disk"
+# On DGX Spark GB10, install.sh passes --embedding-table-cache-size 512M.
 
 [paths]
 # Keep prefix_cache on a local NVMe SSD only. Never use HDD, NAS, or network mounts.
 prefix_cache = "./.hy41-flash/prefix_cache"
 
 [memory]
-kv_cache_limit = "memory"
-# On DGX Spark GB10 (121 GiB UMA), reserve 10-16 GiB (default -16G in install.sh)
-# for the OS and NVMe Engram page cache to prevent host swap thrash at 1M context.
-# reserve = "16G"
+# Spark default is "auto" (RTX PRO 6000 passes --kv-cache-limit memory on the CLI).
+kv_cache_limit = "auto"
+# On DGX Spark GB10 (121 GiB UMA), use --memory-limit -10G for full 1M context
+# (1,211,520 M1 / 1,144,448 adaptive FP8 KV tokens covering 1,048,576).
+# Tighter reserves can reduce KV capacity below 1M tokens.
+# reserve = "10G"
 
 # Optional host-RAM warm prefix cache tier for discrete-GPU hosts (e.g. RTX PRO 6000).
 # [prefix_cache]

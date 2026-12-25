@@ -100,16 +100,43 @@
     }
   },
   "recipes": {
-    "repo": "aktor-lab/hyperflare-recipes",
-    "staging_branch": "feat/hy41-flash-exl3",
-    "base_commit": "01dd5807",
-    "public_branch": "[PENDING FINAL QUALIFICATION RECEIPTS]",
-    "public_commit": "[PENDING FINAL QUALIFICATION RECEIPTS]"
+    "repo": "https://github.com/local-inference-lab/hyperflare-blackwell-recipes.git",
+    "base_commit": "50f7e6aa9b6c5182331c9f6e1479623bb8222491",
+    "patches_manifest": "patches/install-pins.json",
+    "sm120a": {
+      "patch": "recipes-rtx.patch",
+      "patch_sha256": "7b22717f97b2d4db9d4226c919a3f695560accfb00b6bb7cb95c88b756c38b08",
+      "reconstructed_commit": "9850b49e7136c9a49367215167d8aafaad61db1a",
+      "tree": "6bc4c354af98c6bf2fc45f904bba04ec05d50b92"
+    },
+    "sm121a": {
+      "patch": "recipes-spark.patch",
+      "patch_sha256": "e2c2ff576324e7b0848857e7ad4bc72f7a5701ab07e9e8c9a15cd5de2039a838",
+      "reconstructed_commit": "ed42f484c57b268de94ddefe9f5601219f9bda0e",
+      "tree": "7effe6562ee6c887ec80891920b1badbca58e3e8"
+    }
   },
   "runtime": {
-    "repo": "NVIDIA/hyperflare-inference",
-    "staging_commit": "8d91a136",
-    "public_commit": "[PENDING FINAL QUALIFICATION RECEIPTS]",
+    "repo": "https://github.com/NVIDIA/hyperflare-inference.git",
+    "base_commit": "bdf5b56842e610a28c72d32d6b3b3f5afd42b9be",
+    "patches_manifest": "patches/install-pins.json",
+    "patches": [
+      {
+        "file": "01-engine-hy-v4-parser.patch",
+        "sha256": "414ca1508e890732e44120827fc9ccf06466f7d44f3636447471535f687cd746"
+      },
+      {
+        "file": "02-engine-budget.patch",
+        "sha256": "e372f04524f97bd0e2a7a670e31d47fc572bf0add55a9bb7f7f13099b7d842aa"
+      },
+      {
+        "file": "03-engine-lock.patch",
+        "sha256": "0d7af5f2033093f6ada6348e6c3370622d8fa3e76db337bcaab342ac64b0e594"
+      }
+    ],
+    "reconstructed_from_commit": "8d91a136f35252190192999372e5174f2381391b",
+    "structured_budget_patch_sha256": "e372f04524f97bd0e2a7a670e31d47fc572bf0add55a9bb7f7f13099b7d842aa",
+    "tree": "2a7319eae2fc1818620746647c99707cf517172d",
     "cli": "flare",
     "tool_parser": "HY_V4_ARGUMENT_TAGS",
     "wire_id": 11,
@@ -210,8 +237,13 @@
       "domains": 9,
       "positions": 37556,
       "overlap": {
-        "calib_640": 0,
-        "heldout_240": 0
+        "calib_640_scored_span_24gram": 0,
+        "heldout_240_id_and_exact_hash": 0,
+        "heldout_240_scored_span_24gram_partial": 2,
+        "partial_overlap_ids": [
+          "fresh0027",
+          "fresh0042"
+        ]
       },
       "exllamav3": {
         "bf16_kv": {
@@ -229,14 +261,31 @@
       },
       "hyperflare": {
         "fp8_kv": {
-          "candidate": 0.009726,
-          "top1_pct": 96.93
+          "candidate": 0.009756,
+          "top1_pct": 96.893,
+          "core_sha256_prefix": "00705d84"
         },
         "bf16_kv": {
           "candidate": 0.009442,
           "top1_pct": 96.95,
           "delta_vs_exllamav3_q8_kv": 0.000052
         }
+      },
+      "sensitivity_70_excl_partial_overlaps": {
+        "items": 70,
+        "positions": 35419,
+        "excluded_ids": [
+          "fresh0027",
+          "fresh0042"
+        ],
+        "hyperflare_fp8_kv": {
+          "candidate": 0.010183,
+          "top1_pct": 96.812
+        }
+      },
+      "spark_sm121a_kl": {
+        "status": "[RUNNING: job-142aef254b]",
+        "prior_anchor_4_07_excluded": true
       }
     }
   },
@@ -251,11 +300,13 @@
     "pro6000": {
       "memory_gib": 96,
       "sm": "sm_120a",
-      "fp8_kv_tokens_allocated": 1141120,
-      "kv_gib_range": [
-        9.2,
-        9.5
-      ],
+      "fp8_kv_tokens_allocated": 1147008,
+      "kv_gib_allocated": 9.6,
+      "sampled_vram_mib_m1": 95049,
+      "sampled_vram_mib_d3": 95089,
+      "sampled_vram_total_mib": 97887,
+      "vram_measurement_kind": "sampled_nvidia_smi",
+      "host_vm_hwm_gib": 5.841,
       "kv_cache_limit": "memory",
       "prefix_cache": true,
       "prefix_cache_disk": true,
@@ -267,11 +318,21 @@
       "arch": "aarch64",
       "single_copy_uma": true,
       "tp": 1,
-      "kv_cache_limit": "memory",
+      "kv_cache_limit": "auto",
       "prefix_cache_disk": true,
       "shared_kv": true,
-      "default_memory_limit": "-16G",
-      "recommended_reserve_gib": "10-16"
+      "default_memory_limit": "-10G",
+      "embedding_table_cache_size": "512M",
+      "recommended_reserve_gib": "10-16",
+      "fp8_kv_tokens_allocated_m1": 1211520,
+      "fp8_kv_tokens_allocated_d3": 1144448,
+      "kv_gib_allocated_m1": 9.85,
+      "kv_gib_allocated_d3": 9.31,
+      "sampled_mem_used_gib_m1": 112.07,
+      "sampled_mem_used_gib_d3": 111.46,
+      "peak_proc_vmswap_mib_m1": 1058.84,
+      "peak_proc_vmswap_mib_d3": 1771.68,
+      "minus_12g_diagnostic_kv_tokens": 917504
     }
   },
   "optional_offload_32gb": {
@@ -281,18 +342,137 @@
   },
   "live_speed": {
     "pro6000": {
-      "ms_per_round": "[PENDING FINAL QUALIFICATION RECEIPTS]",
-      "tau": "[PENDING FINAL QUALIFICATION RECEIPTS]",
-      "tokens_per_second": "[PENDING FINAL QUALIFICATION RECEIPTS]",
-      "concurrency": "[PENDING FINAL QUALIFICATION RECEIPTS]",
-      "prefill_tokens_per_second": "[PENDING FINAL QUALIFICATION RECEIPTS]"
+      "ms_per_round": 14.277,
+      "tau": 1.8278,
+      "tokens_per_second": 128.02,
+      "concurrency": 185.2,
+      "prefill_tokens_per_second": 376.33,
+      "speedup_d3_vs_m1": 1.2421,
+      "accept_rate": 0.5076,
+      "e2e_tokens_per_second": 43.7,
+      "plain_m1": {
+        "ms_per_round": 9.702,
+        "tau": 1.0,
+        "tokens_per_second": 103.07,
+        "e2e_tokens_per_second": 40.44,
+        "concurrency_c16_wall_e2e": 182.12,
+        "prefill_tokens_per_second": 377.24
+      },
+      "vs_exllamav3_cand_b": {
+        "m1_exl3_tok_s": 68.89,
+        "m1_speedup": 1.4962,
+        "d3_exl3_tok_s": 91.33,
+        "d3_speedup": 1.4017
+      },
+      "fresh16": {
+        "m1_tokens_per_second": 104.96,
+        "d3_tokens_per_second": 120.21,
+        "d3_tau": 1.5909,
+        "d3_ms_per_round": 13.234,
+        "exact_parity": "16/16"
+      },
+      "domains_locked40": {
+        "chat_multilingual": {
+          "m1": 104.96,
+          "d3": 113.82
+        },
+        "code": {
+          "m1": 103.98,
+          "d3": 161.94
+        },
+        "long_and_prose": {
+          "m1": 98.79,
+          "d3": 104.79
+        },
+        "reasoning": {
+          "m1": 104.28,
+          "d3": 165.95
+        },
+        "tool_json": {
+          "m1": 101.32,
+          "d3": 183.79
+        }
+      },
+      "concurrency_waves_d3_wall_e2e": {
+        "wave1_cold_c3": 141.16,
+        "wave2_warm_c3": 181.25,
+        "c1": 118.37,
+        "c4": 179.29,
+        "c8": 170.72,
+        "c16": 185.2,
+        "c32": 170.67
+      },
+      "acceptance": {
+        "static": "5/5",
+        "live": "6/6",
+        "structured": "9/9",
+        "prefix_cache_cold_to_warm": "0 -> 605/605",
+        "locked40_exact": "40/40",
+        "fresh16_exact": "16/16",
+        "concurrent_exact": "67/67"
+      },
+      "provenance": {
+        "frozen_core_sha256": "00705d8482ad7ca46dbbe6ea9f6f0ab7e7af159b9fa9ead0fcd2dd5530488115",
+        "frozen_core_prefix": "00705d84",
+        "recipes_commit": "9850b49e7136c9a49367215167d8aafaad61db1a",
+        "recipes_tree": "6bc4c354af98c6bf2fc45f904bba04ec05d50b92",
+        "engine_commit_equiv": "8d91a136f35252190192999372e5174f2381391b",
+        "structured_budget_patch_sha256": "e372f04524f97bd0e2a7a670e31d47fc572bf0add55a9bb7f7f13099b7d842aa",
+        "engine_tree": "2a7319eae2fc1818620746647c99707cf517172d"
+      }
     },
     "spark": {
-      "ms_per_round": "[PENDING FINAL QUALIFICATION RECEIPTS]",
-      "tau": "[PENDING FINAL QUALIFICATION RECEIPTS]",
-      "tokens_per_second": "[PENDING FINAL QUALIFICATION RECEIPTS]",
-      "concurrency": "[PENDING FINAL QUALIFICATION RECEIPTS]",
-      "prefill_tokens_per_second": "[PENDING FINAL QUALIFICATION RECEIPTS]"
+      "ms_per_round": 134.877,
+      "tau": 2.0753,
+      "tokens_per_second": 15.39,
+      "concurrency": 23.91,
+      "prefill_tokens_per_second": 53.8,
+      "speedup_d3_vs_m1": 1.346,
+      "plain_m1": {
+        "ms_per_round": 87.471,
+        "tau": 1.0,
+        "tokens_per_second": 11.43,
+        "concurrency_b2_wall_e2e": 14.47,
+        "concurrency_b4_wall_e2e": 24.97,
+        "prefill_tokens_per_second": 53.1
+      },
+      "domains_five_domain_d3": {
+        "chat": 12.24,
+        "code": 18.61,
+        "long_context": 12.01,
+        "reasoning": 18.23,
+        "tools": 21.52
+      },
+      "concurrency_wall_e2e": {
+        "b2_m1": 14.47,
+        "b2_d3": 14.13,
+        "b4_m1": 24.97,
+        "b4_d3": 23.91
+      },
+      "acceptance": {
+        "static": "5/5",
+        "live": "6/6",
+        "structured": "11/11",
+        "exact_output_ids": "4513/4513",
+        "exact_prompts": "20/20",
+        "b2_exact": "2/2",
+        "b2_reordered_exact": "2/2",
+        "b4_exact": "4/4",
+        "prefix_cache_warm": "3372/3396 vs 0 cold",
+        "prefix_cache_ttft_speedup_d3": 84.63,
+        "prefix_cache_ttft_speedup_m1": 84.82,
+        "context_evidence": "live 6/6 + live KV allocations 1,211,520 (M1) / 1,144,448 (adaptive) covering 1,048,576"
+      },
+      "provenance": {
+        "core_id": "21a9daca298110d39c959efaac2a66890aaf33823e1f3fb9da21e527df0c735e",
+        "arm64_binary_sha256": "57a108401fcc7cc72777c1610e9da2e54fe28b216028bf0ea264883565176b8b",
+        "recipes_commit": "ed42f484c57b268de94ddefe9f5601219f9bda0e",
+        "recipes_tree": "7effe6562ee6c887ec80891920b1badbca58e3e8",
+        "engine_commit_equiv": "8d91a136f35252190192999372e5174f2381391b",
+        "structured_budget_patch_sha256": "e372f04524f97bd0e2a7a670e31d47fc572bf0add55a9bb7f7f13099b7d842aa",
+        "engine_tree": "2a7319eae2fc1818620746647c99707cf517172d",
+        "kl_status": "[RUNNING: job-142aef254b]"
+      }
     }
   }
 }

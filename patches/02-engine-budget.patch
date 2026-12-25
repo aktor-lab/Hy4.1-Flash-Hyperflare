@@ -1,0 +1,361 @@
+diff --git a/helios/src/server/protocol/decode.rs b/helios/src/server/protocol/decode.rs
+index 1226bc13..9de6723b 100644
+--- a/helios/src/server/protocol/decode.rs
++++ b/helios/src/server/protocol/decode.rs
+@@ -2148,6 +2148,93 @@ mod native_prompt_tests {
+         );
+     }
+ 
++    #[test]
++    fn structured_output_auto_thinking_budget_preserves_defaults_and_explicit_reasoning() {
++        let (frontend, compiler, config) = native(PromptEncoder::DeepseekV41);
++        let prepare = |body: Value| {
++            let decoded = decode(Protocol::Chat, body, false).unwrap();
++            crate::server::request::prepare_inference(
++                &frontend,
++                None,
++                &compiler,
++                &config,
++                &decoded.request,
++                0,
++                false,
++            )
++            .unwrap()
++        };
++
++        // 1. Plain chat preserves normal thinking default with no automatic cut.
++        let plain = prepare(json!({
++            "max_tokens": 128,
++            "messages": [{"role": "user", "content": "Hello"}]
++        }));
++        assert!(plain.prompt.reasoning_cut.is_none());
++        assert_eq!(plain.prompt.max_new_tokens, 128);
++
++        // 2. json_schema without explicit reasoning gets an automatic advisory cut reserving 80 tokens.
++        let json_req = prepare(json!({
++            "max_tokens": 128,
++            "messages": [{"role": "user", "content": "Return JSON."}],
++            "response_format": {
++                "type": "json_schema",
++                "json_schema": {
++                    "name": "status",
++                    "strict": true,
++                    "schema": {
++                        "type": "object",
++                        "properties": {"ok": {"type": "boolean"}},
++                        "required": ["ok"],
++                        "additionalProperties": false
++                    }
++                }
++            }
++        }));
++        assert_eq!(json_req.prompt.max_new_tokens, 48);
++        assert_eq!(json_req.prompt.reasoning_cut.as_ref().map(|c| c.after), Some(80));
++
++        // 3. tool_choice=required without explicit reasoning gets the same automatic budget.
++        let req_tool = prepare(json!({
++            "max_tokens": 128,
++            "messages": [{"role": "user", "content": "Check weather."}],
++            "tools": [{
++                "type": "function",
++                "function": {
++                    "name": "get_weather",
++                    "parameters": {
++                        "type": "object",
++                        "properties": {"city": {"type": "string"}},
++                        "required": ["city"]
++                    }
++                }
++            }],
++            "tool_choice": "required"
++        }));
++        assert_eq!(req_tool.prompt.max_new_tokens, 48);
++        assert_eq!(req_tool.prompt.reasoning_cut.as_ref().map(|c| c.after), Some(80));
++
++        // 4. Explicit reasoning_effort=high is never overridden.
++        let explicit_effort = prepare(json!({
++            "max_tokens": 128,
++            "reasoning_effort": "high",
++            "messages": [{"role": "user", "content": "Return JSON."}],
++            "response_format": {"type": "json_object"}
++        }));
++        assert!(explicit_effort.prompt.reasoning_cut.is_none());
++        assert_eq!(explicit_effort.prompt.max_new_tokens, 128);
++
++        // 5. Explicit thinking_token_budget is honored verbatim.
++        let explicit_budget = prepare(json!({
++            "max_tokens": 128,
++            "thinking_token_budget": 90,
++            "messages": [{"role": "user", "content": "Return JSON."}],
++            "response_format": {"type": "json_object"}
++        }));
++        assert_eq!(explicit_budget.prompt.max_new_tokens, 90);
++        assert_eq!(explicit_budget.prompt.reasoning_cut.as_ref().map(|c| c.after), Some(38));
++    }
++
+     #[test]
+     fn thinking_budget_preparation_preserves_prompts_and_limits_each_pass() {
+         for encoder in [PromptEncoder::DeepseekV4, PromptEncoder::DeepseekV41] {
+diff --git a/helios/src/server/protocol/encode.rs b/helios/src/server/protocol/encode.rs
+index bebff726..6652ce9c 100644
+--- a/helios/src/server/protocol/encode.rs
++++ b/helios/src/server/protocol/encode.rs
+@@ -820,12 +820,14 @@ impl Encoder {
+         if abandoned {
+             self.incomplete_item = None;
+         }
+-        if matches!(
+-            self.tool_choice,
+-            ToolChoice::Required
+-                | ToolChoice::Named(_)
+-                | ToolChoice::Allowed { required: true, .. }
+-        ) && !self.outputs[index].has_tools()
++        if cause != Termination::OutputLimit
++            && matches!(
++                self.tool_choice,
++                ToolChoice::Required
++                    | ToolChoice::Named(_)
++                    | ToolChoice::Allowed { required: true, .. }
++            )
++            && !self.outputs[index].has_tools()
+         {
+             return Err("required tool choice was not satisfied: the model did not produce a completed tool call".into());
+         }
+diff --git a/helios/src/server/protocol/tests.rs b/helios/src/server/protocol/tests.rs
+index b74ef9d0..92690d3a 100644
+--- a/helios/src/server/protocol/tests.rs
++++ b/helios/src/server/protocol/tests.rs
+@@ -312,6 +312,25 @@ fn named_calls_strip_answer_text_and_validate_before_emitting_other_tools() {
+             ] {
+                 let mut enc = encoder_with_choice(protocol, ToolChoice::Named("lookup".into()));
+                 enc.apply(0, generated).unwrap();
++                if cause == Termination::OutputLimit {
++                    let frames = enc.finish(0, cause, 19, 0, None).unwrap();
++                    assert!(!frames.is_empty());
++                    match protocol {
++                        Protocol::Chat => {
++                            assert_eq!(enc.response()["choices"][0]["finish_reason"], "length");
++                            assert!(enc.response()["choices"][0]["message"].get("tool_calls").is_none());
++                        }
++                        Protocol::Messages => {
++                            assert_eq!(enc.response()["stop_reason"], "max_tokens");
++                        }
++                        Protocol::Responses => {
++                            assert_eq!(enc.response()["status"], "incomplete");
++                            assert_eq!(enc.response()["incomplete_details"]["reason"], "max_output_tokens");
++                        }
++                        _ => unreachable!(),
++                    }
++                    continue;
++                }
+                 let error = enc.finish(0, cause, 19, 0, None).unwrap_err();
+                 let failure = enc.failure(&error);
+                 assert!(!failure.done);
+@@ -401,6 +420,25 @@ fn required_tool_choice_fails_without_a_completed_call_for_every_termination() {
+                 let mut enc = encoder_with_choice(protocol, ToolChoice::Required);
+                 enc.start();
+                 enc.apply(0, events).unwrap();
++                if cause == Termination::OutputLimit {
++                    let frames = enc.finish(0, cause, 1, 0, None).unwrap();
++                    assert!(!frames.is_empty());
++                    match protocol {
++                        Protocol::Chat => {
++                            assert_eq!(enc.response()["choices"][0]["finish_reason"], "length");
++                            assert!(enc.response()["choices"][0]["message"].get("tool_calls").is_none());
++                        }
++                        Protocol::Messages => {
++                            assert_eq!(enc.response()["stop_reason"], "max_tokens");
++                        }
++                        Protocol::Responses => {
++                            assert_eq!(enc.response()["status"], "incomplete");
++                            assert_eq!(enc.response()["incomplete_details"]["reason"], "max_output_tokens");
++                        }
++                        _ => unreachable!(),
++                    }
++                    continue;
++                }
+                 let error = enc.finish(0, cause, 1, 0, None).unwrap_err();
+                 assert!(
+                     error
+@@ -452,10 +490,25 @@ fn required_tool_choice_accepts_complete_calls_and_rejects_unknown_or_unfinished
+         let mut unfinished = events();
+         unfinished.pop();
+         enc.apply(0, unfinished).unwrap();
+-        assert!(
+-            enc.finish(0, Termination::OutputLimit, 12, 0, None)
+-                .is_err()
+-        );
++        enc.finish(0, Termination::OutputLimit, 12, 0, None).unwrap();
++        match protocol {
++            Protocol::Chat => {
++                assert_eq!(enc.response()["choices"][0]["finish_reason"], "length");
++                assert!(enc.response()["choices"][0]["message"].get("tool_calls").is_none());
++            }
++            Protocol::Messages => {
++                assert_eq!(enc.response()["stop_reason"], "max_tokens");
++            }
++            Protocol::Responses => {
++                assert_eq!(enc.response()["status"], "incomplete");
++            }
++            _ => unreachable!(),
++        }
++        let mut enc = encoder_with_choice(protocol, ToolChoice::Required);
++        let mut unfinished_eos = events();
++        unfinished_eos.pop();
++        enc.apply(0, unfinished_eos).unwrap();
++        assert!(enc.finish(0, Termination::Eos, 12, 0, None).is_err());
+         let mut enc = encoder_with_choice(protocol, ToolChoice::Required);
+         let error = enc
+             .apply(
+@@ -5239,3 +5292,103 @@ fn hy_v4_protocol_streams_multi_tool_nested_json_deltas_and_final_message() {
+         json!({"ids": [10, 20]})
+     );
+ }
++
++#[test]
++fn required_tool_choice_returns_length_on_output_limit_and_errors_on_eos() {
++    use crate::model::contract::{ReasoningParser, ReasoningParserKind, ToolParser, ToolParserKind};
++    use crate::output::{Input as OutputInput, OutputConfig, OutputPipeline, Termination, tagged};
++
++    let make_encoder = || {
++        Encoder::new(
++            Protocol::Chat,
++            "req-limit".into(),
++            "hy4.1-flash".into(),
++            1,
++            1,
++            vec![PromptUsage {
++                tokens: 10,
++                image_tokens: 0,
++            }],
++            vec![inference::Tool {
++                name: "get_weather".into(),
++                namespace: None,
++                namespace_description: None,
++                description: String::new(),
++                parameters: json!({"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}),
++                raw_parameters: None,
++                declared_parameters: true,
++                defer_loading: false,
++                strict: false,
++                custom: false,
++                grammar: None,
++            }],
++            ToolChoice::Required,
++            false,
++            true,
++            json!({}),
++        )
++    };
++    let make_parser = || {
++        let mut syntax = crate::model::testing::metadata().frontend;
++        syntax.reasoning = Some(ReasoningParser {
++            kind: ReasoningParserKind::ThinkTags,
++            open: "<think:opensource>".into(),
++            close: "</think:opensource>".into(),
++            wrapping_newlines: 0,
++            terminal_markers: vec!["<tool_calls:opensource>".into()],
++        });
++        syntax.tools = Some(ToolParser {
++            kind: ToolParserKind::HyV4ArgumentTags,
++            wrapping_newlines: 0,
++            tag_separator: String::new(),
++            open: String::new(),
++            close: String::new(),
++            args_marker: String::new(),
++            call_id_marker: String::new(),
++        });
++        OutputPipeline::new(OutputConfig {
++            syntax,
++            control_tokens: vec![],
++            content: tagged::OutputConfig {
++                structured: false,
++                start: tagged::OutputStart::Reasoning,
++                tools: vec![json!({"type":"function","function":{"name":"get_weather"}})],
++            },
++        })
++    };
++
++    // OutputLimit inside reasoning or incomplete tool call returns clean finish_reason="length", no tool_calls, no 500.
++    let mut parser_lim = make_parser();
++    let mut enc_lim = make_encoder();
++    let ev = parser_lim
++        .push(OutputInput::Text("still thinking<tool_calls:opensource><tool_call:opensource>get_weather"))
++        .unwrap();
++    enc_lim.apply(0, ev).unwrap();
++    let tail = parser_lim.finish(Termination::OutputLimit).unwrap();
++    enc_lim.apply(0, tail).unwrap();
++    let fin = enc_lim.finish(0, Termination::OutputLimit, 128, 0, None).unwrap();
++    assert_eq!(fin[0].data["choices"][0]["finish_reason"], "length");
++    let msg = &enc_lim.response()["choices"][0]["message"];
++    assert!(msg.get("tool_calls").is_none());
++    assert_eq!(msg["reasoning_content"], "still thinking");
++
++    // EOS without a completed tool call still fails strict required-tool validation.
++    let mut parser_eos = make_parser();
++    let mut enc_eos = make_encoder();
++    let ev = parser_eos
++        .push(OutputInput::Text("done</think:opensource>no tool call here"))
++        .unwrap();
++    enc_eos.apply(0, ev).unwrap();
++    let tail = parser_eos.finish(Termination::Eos).unwrap();
++    enc_eos.apply(0, tail).unwrap();
++    let err = enc_eos.finish(0, Termination::Eos, 12, 0, None).unwrap_err();
++    assert!(err.to_string().contains("required tool choice was not satisfied"));
++
++    // Verify structured output budget sizing across request limits.
++    assert_eq!(crate::server::request::structured_output_thinking_budget(1), None);
++    assert_eq!(crate::server::request::structured_output_thinking_budget(32), Some(1));
++    assert_eq!(crate::server::request::structured_output_thinking_budget(64), Some(16));
++    assert_eq!(crate::server::request::structured_output_thinking_budget(128), Some(48));
++    assert_eq!(crate::server::request::structured_output_thinking_budget(256), Some(96));
++    assert_eq!(crate::server::request::structured_output_thinking_budget(4096), Some(3840));
++}
+diff --git a/helios/src/server/request.rs b/helios/src/server/request.rs
+index bee89a49..1ac9ed69 100644
+--- a/helios/src/server/request.rs
++++ b/helios/src/server/request.rs
+@@ -614,7 +614,25 @@ fn prepare_inference_inner(
+             config.limits.max_sequence_tokens,
+         )?
+     };
+-    let reasoning_cut = if let Some(budget) = opts.thinking_budget {
++    let has_explicit_reasoning = opts.thinking_budget.is_some()
++        || opts.effort.is_some()
++        || opts.template.contains_key("reasoning_effort")
++        || opts.template.contains_key("enable_thinking")
++        || opts.template.contains_key("thinking");
++    let effective_thinking_budget = opts.thinking_budget.or_else(|| {
++        if !has_explicit_reasoning
++            && output.is_some()
++            && raw.is_none()
++            && (structured || require_call)
++            && !no_output
++        {
++            structured_output_thinking_budget(max_new_tokens)
++                .map(super::inference::ThinkingBudget::Advisory)
++        } else {
++            None
++        }
++    });
++    let reasoning_cut = if let Some(budget) = effective_thinking_budget {
+         let unsupported = "thinking_token_budget is not supported by this model's reasoning format";
+         let output = output.as_ref().ok_or(unsupported)?;
+         // A prompt that ends outside reasoning lets the model open reasoning itself (Mistral 5
+@@ -1131,6 +1149,16 @@ pub(in crate::server) fn insert_default_reasoning_effort(
+     }
+ }
+ 
++pub(super) fn structured_output_thinking_budget(max_new_tokens: u32) -> Option<u64> {
++    if max_new_tokens <= 1 {
++        return None;
++    }
++    let limit = u64::from(max_new_tokens);
++    let reserve = ((limit * 5) / 8).clamp(48, 256).min(limit - 1);
++    let budget = limit - reserve;
++    (budget > 0 && budget < limit).then_some(budget)
++}
++
+ pub(super) fn thinking_budget_close(
+     frontend: &Frontend,
+     config: &ModelConfig,

@@ -15,40 +15,61 @@ Requirements (run --check first before downloading ~212 GB):
     cache, or the 127 GB SSD-Engram shards on HDD, NAS, or network mounts.
 
 Options:
-  --gpu pro6000|spark           Target profile (default: detect with nvidia-smi)
-  --device IDX                  GPU index for detection, export and serving (0)
-  --dry-run                     Print the plan only. No downloads or file changes
-  --check                       Check hardware, tools and free disk only
-  --export-only                 Stop after exporting the Helios core
-  --skip-checksums              Skip SHA-256 verification of checkpoint and Engram shards
-  --drafter dfly6|fp8|bf16|off  DFly2.1 format (dfly6 by default)
-  --kv-cache-limit MODE|N       Shared FP8 KV budget: auto|memory|context|concurrency|N
-                                (default: memory, fills available GPU memory)
-  --context N                   Explicit shared KV token override (1 to 1048576;
-                                maps to --kv-cache-limit N if unset)
-  --prefix-cache-disk DIR|off   Local NVMe disk prefix cache dir (default: DIR/prefix_cache)
-  --prefix-cache-memory SIZE    Optional host-RAM warm prefix cache tier (e.g. 16G)
-  --max-concurrency N           Override engine capacity
-  --two-stage-lm-head           Enable TP1 two-stage speculative LM head
-  --memory-limit SIZE           Serving budget or reserve, e.g. 96G or -16G
-                                (default on DGX Spark: -16G; pro6000: no cap)
-  --host HOST                   Bind address (127.0.0.1)
-  --port PORT                   Bind port (8000)
-  --dir PATH                    Local NVMe workspace (default: .hy41-flash in this repo)
-  --help                        Show this help
+  --gpu pro6000|spark                 Target profile (default: detect with nvidia-smi)
+  --device IDX                        GPU index for detection, export and serving (0)
+  --dry-run                           Print the plan only. No downloads or file changes
+  --check                             Check hardware, tools and free disk only
+  --export-only                       Stop after exporting the Helios core
+  --skip-checksums                    Skip SHA-256 verification of checkpoint and Engram shards
+  --drafter dfly6|fp8|bf16|off        DFly2.1 format (dfly6 by default)
+  --kv-cache-limit MODE|N             Shared FP8 KV budget: auto|memory|context|concurrency|N
+                                      (default: memory on pro6000, auto on spark)
+  --context N                         Explicit shared KV token override (1 to 1048576;
+                                      maps to --kv-cache-limit N if unset)
+  --embedding-table-cache-size SIZE   Host cache size for disk-backed Engram tables
+                                      (0 or positive size, e.g. 512M; default on spark: 512M)
+  --prefix-cache-disk DIR|off         Local NVMe disk prefix cache dir (default: DIR/prefix_cache)
+  --prefix-cache-memory SIZE          Optional host-RAM warm prefix cache tier (e.g. 16G)
+  --max-concurrency N                 Override engine capacity
+  --two-stage-lm-head                 Enable TP1 two-stage speculative LM head
+  --memory-limit SIZE                 Serving budget or reserve, e.g. 96G or -10G
+                                      (default on DGX Spark: -10G; pro6000: no cap)
+  --host HOST                         Bind address (127.0.0.1)
+  --port PORT                         Bind port (8000)
+  --dir PATH                          Local NVMe workspace (default: .hy41-flash in this repo)
+  --help                              Show this help
 
+Builds from public upstream bases (NVIDIA/hyperflare-inference and
+local-inference-lab/hyperflare-blackwell-recipes) with verified bundled patches
+in patches/ checked by SHA-256 and git write-tree.
 Candidate B includes DFly6. For fp8 or bf16, supply a matching consolidated
 checkpoint at DIR/weights/fp8 or DIR/weights/bf16. See docs/MANUAL_INSTALL.md.
-Defaults ON: SigLIP2 vision, adaptive depth-3 DFly2.1, large shared FP8 KV
-(--kv-cache-limit memory), local NVMe disk prefix cache, 0 B VRAM SSD-Engram,
-and HY_V4_ARGUMENT_TAGS (wire-11).'
+Defaults ON: SigLIP2 vision, adaptive depth-3 DFly2.1, shared FP8 KV
+(--kv-cache-limit memory on pro6000, auto on spark), local NVMe disk prefix
+cache, 0 B VRAM SSD-Engram, and HY_V4_ARGUMENT_TAGS (wire-11).'
 }
 
 fail() { printf 'Error: %s\n' "$*" >&2; exit 1; }
 show() { printf '  %q' "$1"; shift; printf ' %q' "$@"; printf '\n'; }
+
+verify_patch_sha256() {
+  local patch_path=$1 expected=$2
+  python3 -c '
+import hashlib, pathlib, sys
+p = pathlib.Path(sys.argv[1])
+expected = sys.argv[2].lower()
+if not p.is_file():
+    raise SystemExit(f"Missing bundled patch: {p}")
+actual = hashlib.sha256(p.read_bytes()).hexdigest()
+if actual != expected:
+    raise SystemExit(f"Patch SHA-256 mismatch for {p.name}: expected {expected}, got {actual}")
+' "$patch_path" "$expected" || fail "Patch integrity check failed for ${patch_path##*/}"
+}
+
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 work=$root/.hy41-flash
 gpu= device=0 drafter=dfly6 context=1048576 context_set=0 kv_cache_limit=
+embedding_table_cache_size=
 concurrency= memory= prefix_cache_disk= prefix_cache_memory=
 host=127.0.0.1 port=8000
 dry=0 check=0 export_only=0 two_stage=0 skip_checksums=0
@@ -60,7 +81,7 @@ while (($#)); do
     --export-only) export_only=1 ;;
     --skip-checksums) skip_checksums=1 ;;
     --two-stage-lm-head) two_stage=1 ;;
-    --gpu|--device|--drafter|--context|--kv-cache-limit|--prefix-cache-disk|--prefix-cache-memory|--max-concurrency|--memory-limit|--host|--port|--dir)
+    --gpu|--device|--drafter|--context|--kv-cache-limit|--embedding-table-cache-size|--prefix-cache-disk|--prefix-cache-memory|--max-concurrency|--memory-limit|--host|--port|--dir)
       [[ -n ${2:-} && $2 != --* ]] || fail "Missing value for $1"
       case $1 in
         --gpu) gpu=$2 ;;
@@ -68,6 +89,7 @@ while (($#)); do
         --drafter) drafter=$2 ;;
         --context) context=$2; context_set=1 ;;
         --kv-cache-limit) kv_cache_limit=$2 ;;
+        --embedding-table-cache-size) embedding_table_cache_size=$2 ;;
         --prefix-cache-disk) prefix_cache_disk=$2 ;;
         --prefix-cache-memory) prefix_cache_memory=$2 ;;
         --max-concurrency) concurrency=$2 ;;
@@ -81,13 +103,6 @@ while (($#)); do
   esac
   shift
 done
-if [[ -z $kv_cache_limit ]]; then
-  if ((context_set)); then
-    kv_cache_limit=$context
-  else
-    kv_cache_limit=memory
-  fi
-fi
 (( !check || (!dry && !export_only) )) || fail '--check is standalone'
 [[ $gpu =~ ^(pro6000|spark)?$ ]] || fail 'Use --gpu pro6000 or --gpu spark'
 [[ $drafter =~ ^(dfly6|fp8|bf16|off)$ ]] || fail 'Unknown --drafter'
@@ -95,8 +110,10 @@ fi
 [[ $device =~ ^[0-9]+$ ]] || fail 'Invalid --device'
 [[ $port =~ ^[1-9][0-9]{0,4}$ && $port -le 65535 ]] || fail 'Invalid --port'
 [[ $context =~ ^[1-9][0-9]{0,6}$ && $context -le 1048576 ]] || fail 'Invalid --context (1 to 1048576)'
-[[ $kv_cache_limit =~ ^(auto|memory|context|concurrency|[1-9][0-9]*)$ ]] ||
+[[ -z $kv_cache_limit || $kv_cache_limit =~ ^(auto|memory|context|concurrency|[1-9][0-9]*)$ ]] ||
   fail 'Invalid --kv-cache-limit (auto, memory, context, concurrency, or positive integer)'
+[[ -z $embedding_table_cache_size || $embedding_table_cache_size =~ ^(0|([1-9][0-9]*([.][0-9]+)?|0[.][0-9]*[1-9][0-9]*)([KMGT]i?B?)?)$ ]] ||
+  fail 'Invalid --embedding-table-cache-size (0 or positive size such as 512M)'
 [[ -z $concurrency || $concurrency =~ ^[1-9][0-9]*$ ]] || fail 'Invalid --max-concurrency'
 [[ -z $memory || $memory =~ ^-?[0-9]+([.][0-9]+)?([KMGT]i?B?)?$ ]] || fail 'Invalid --memory-limit'
 [[ -z $prefix_cache_memory || $prefix_cache_memory =~ ^([1-9][0-9]*([.][0-9]+)?|0[.][0-9]*[1-9][0-9]*)([KMGT]i?B?)?$ ]] ||
@@ -148,14 +165,25 @@ if [[ -z $gpu || -n ${HY41_INSTALL_MOCK_GPU:-} || $dry == 0 ]]; then
   gpu=$detected
   printf 'Detected %s (%s MiB, CC %s, %s)\n' "$name" "$mib" "$cc" "$arch"
 fi
-if [[ $gpu == spark && -z $memory ]]; then
-  memory=-16G
+
+# Profile-aware defaults after GPU detection/selection.
+if [[ $gpu == spark ]]; then
+  if [[ -z $memory ]]; then memory=-10G; fi
+  if [[ -z $embedding_table_cache_size ]]; then embedding_table_cache_size=512M; fi
+  if [[ -z $kv_cache_limit ]]; then
+    if ((context_set)); then kv_cache_limit=$context; else kv_cache_limit=auto; fi
+  fi
+else
+  if [[ -z $kv_cache_limit ]]; then
+    if ((context_set)); then kv_cache_limit=$context; else kv_cache_limit=memory; fi
+  fi
 fi
 
-printf 'STAGING | %s | device %s | --drafter %s | --context %s | --kv-cache-limit %s\n' \
+printf 'STAGING | %s | device %s | drafter %s | context %s | kv-cache-limit %s\n' \
   "$gpu" "$device" "$drafter" "$context" "$kv_cache_limit"
-printf 'Prefix cache disk: %s | Memory limit: %s%s\n' \
+printf 'Prefix cache disk: %s | Memory limit: %s%s%s\n' \
   "$prefix_cache_disk" "${memory:-auto (no cap)}" \
+  "${embedding_table_cache_size:+ | Embedding table cache: $embedding_table_cache_size}" \
   "${prefix_cache_memory:+ | Prefix cache memory: $prefix_cache_memory}"
 printf 'Hardware note: Blackwell-only (sm_120/sm_121, CC >= 12.0, CUDA >= 13.0). Keep --dir on a local NVMe SSD (>= 220 GiB free; never HDD, NAS, or network mounts for the 127 GB SSD-Engram shards).\n'
 if (( !dry )); then
@@ -177,22 +205,43 @@ if (( !dry )); then
   if ((check)); then exit 0; fi
 fi
 
-# Read staging pins as data, never as shell commands.
+# Read public base + patch pins from patches/install-pins.json and weight pins
+# from ENGINE_PIN.json as data, never as shell commands.
+arch_key=sm120a
+if [[ $gpu == spark ]]; then arch_key=sm121a; fi
 pins=$(python3 -c '
 import json, sys
-p = json.load(open(sys.argv[1]))
-r, e, en = p["recipes"], p["runtime"], p["model"]["engram"]
+install_pins = json.load(open(sys.argv[1], encoding="utf-8"))
+engine_pin = json.load(open(sys.argv[2], encoding="utf-8"))
+arch_key = sys.argv[3]
+eng = install_pins["engine"]
+rec = install_pins["recipes"]
+arch_rec = rec[arch_key]
+sha = install_pins["sha256"]
+eng_patches = eng["patches"]
+if len(eng_patches) != 3:
+    raise SystemExit("Expected 3 engine patches in patches/install-pins.json")
+en = engine_pin["model"]["engram"]
 shards = sorted(s["filename"] for s in en["upstream_shards"])
 if len(shards) != 4:
     raise SystemExit("Expected 4 upstream Engram shards in ENGINE_PIN.json")
 print(
-    r["repo"], r["staging_branch"], r["base_commit"],
-    e["repo"], e["staging_commit"], p["quant"]["repo"],
-    en["upstream_repo"], en["upstream_revision"], *shards,
+    rec["repo"], rec["base"], arch_rec["patch"], sha[arch_rec["patch"]], arch_rec["tree"],
+    eng["repo"], eng["base"], eng["tree"],
+    eng_patches[0], sha[eng_patches[0]],
+    eng_patches[1], sha[eng_patches[1]],
+    eng_patches[2], sha[eng_patches[2]],
+    engine_pin["quant"]["repo"], en["upstream_repo"], en["upstream_revision"],
+    *shards,
 )
-' "$root/ENGINE_PIN.json")
-read -r recipes_repo branch base runtime_repo revision model_repo engram_repo engram_revision \
+' "$root/patches/install-pins.json" "$root/ENGINE_PIN.json" "$arch_key")
+read -r recipes_repo recipes_base recipes_patch recipes_patch_sha recipes_tree \
+  runtime_repo runtime_base runtime_tree \
+  eng_patch_0 eng_patch_0_sha eng_patch_1 eng_patch_1_sha eng_patch_2 eng_patch_2_sha \
+  model_repo engram_repo engram_revision \
   engram_s0 engram_s1 engram_s2 engram_s3 < <(printf '%s\n' "$pins")
+engine_patches=("$eng_patch_0" "$eng_patch_1" "$eng_patch_2")
+engine_patch_shas=("$eng_patch_0_sha" "$eng_patch_1_sha" "$eng_patch_2_sha")
 engram_shards=("$engram_s0" "$engram_s1" "$engram_s2" "$engram_s3")
 recipes=$work/hyperflare-recipes
 runtime=$work/hyperflare-inference
@@ -200,8 +249,8 @@ model=$work/weights/${model_repo##*/}
 if [[ $drafter == fp8 || $drafter == bf16 ]]; then model=$work/weights/$drafter; fi
 config=$work/cores/export-config.toml
 flare=$runtime/flare-cli/target/release/flare
-clone_recipes=(git clone --branch "$branch" "https://github.com/$recipes_repo.git" "$recipes")
-clone_runtime=(git clone "https://github.com/$runtime_repo.git" "$runtime")
+clone_recipes=(git clone "$recipes_repo" "$recipes")
+clone_runtime=(git clone "$runtime_repo" "$runtime")
 download_quant=(hf download "$model_repo" --local-dir "$model")
 download_engram=(hf download "$engram_repo" --revision "$engram_revision")
 for shard in "${engram_shards[@]}"; do
@@ -220,8 +269,11 @@ build=(cargo build --locked --release --manifest-path "$runtime/flare-cli/Cargo.
 export_cmd=(env PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
   uv run --directory "$runtime" --no-sync ignition export "$model"
   --config "$config" --gpus "$device" --engram-storage disk --kv-cache-dtype fp8)
-serve=(--gpus "$device" --host "$host" --port "$port"
-  --embedding-table-storage disk --kv-cache-limit "$kv_cache_limit" --config "$config")
+serve=(--gpus "$device" --host "$host" --port "$port" --embedding-table-storage disk)
+if [[ -n $embedding_table_cache_size ]]; then
+  serve+=(--embedding-table-cache-size "$embedding_table_cache_size")
+fi
+serve+=(--kv-cache-limit "$kv_cache_limit" --config "$config")
 if [[ $prefix_cache_disk != off ]]; then
   serve+=(--prefix-cache-disk "$prefix_cache_disk")
 fi
@@ -241,12 +293,22 @@ if [[ -n $concurrency ]]; then
 fi
 if [[ -n $memory ]]; then serve+=(--memory-limit "$memory"); fi
 
-printf 'Private recipe branch %s (base %s), runtime %s.\n' "$branch" "$base" "$revision"
+printf 'Public recipes base %s + %s (tree %s).\n' "$recipes_base" "$recipes_patch" "$recipes_tree"
+printf 'Public runtime base %s + 3 patches (tree %s).\n' "$runtime_base" "$runtime_tree"
 printf 'SigLIP2 enabled | HY_V4_ARGUMENT_TAGS wire-11 | SSD-Engram on NVMe\n'
 if ((dry)); then
   show "${clone_recipes[@]}"
+  show git -C "$recipes" checkout --detach "$recipes_base"
+  show git -C "$recipes" apply --index "$root/patches/$recipes_patch"
+  show git -C "$recipes" write-tree
+  show git -C "$recipes" -c user.name='Hy4.1-Flash Installer' -c user.email='hy41-installer@localhost' commit --no-gpg-sign -m 'Apply verified Hy4.1-Flash RC1 patches'
   show "${clone_runtime[@]}"
-  show git -C "$runtime" checkout --detach "$revision"
+  show git -C "$runtime" checkout --detach "$runtime_base"
+  for patch in "${engine_patches[@]}"; do
+    show git -C "$runtime" apply --index "$root/patches/$patch"
+  done
+  show git -C "$runtime" write-tree
+  show git -C "$runtime" -c user.name='Hy4.1-Flash Installer' -c user.email='hy41-installer@localhost' commit --no-gpg-sign -m 'Apply verified Hy4.1-Flash RC1 patches'
   show "${sync_env[@]}"
   show "${install_recipes[@]}"
   show "${build[@]}"
@@ -273,17 +335,43 @@ mkdir -p "$work/weights" "$work/cores"
 if [[ $prefix_cache_disk != off ]]; then
   mkdir -p "$prefix_cache_disk"
 fi
-if [[ ! -e $recipes ]]; then "${clone_recipes[@]}"; fi
-if [[ ! -e $runtime ]]; then
-  "${clone_runtime[@]}"
-  git -C "$runtime" checkout --detach "$revision" || fail "Staging runtime $revision is unavailable. See docs/MANUAL_INSTALL.md."
+if [[ ! -e $recipes ]]; then
+  verify_patch_sha256 "$root/patches/$recipes_patch" "$recipes_patch_sha"
+  "${clone_recipes[@]}"
+  git -C "$recipes" checkout --detach "$recipes_base" || fail "Public recipes base $recipes_base is unavailable."
+  git -C "$recipes" apply --index "$root/patches/$recipes_patch" || fail "Failed applying $recipes_patch"
+  got_recipes_tree=$(git -C "$recipes" write-tree)
+  [[ $got_recipes_tree == "$recipes_tree" ]] ||
+    fail "Recipes write-tree mismatch: expected $recipes_tree, got $got_recipes_tree"
+  git -C "$recipes" -c user.name='Hy4.1-Flash Installer' -c user.email='hy41-installer@localhost' \
+    commit --no-gpg-sign -m 'Apply verified Hy4.1-Flash RC1 patches'
 fi
-[[ $(git -C "$recipes" branch --show-current) == "$branch" ]] || fail "Expected recipe branch $branch"
-git -C "$recipes" merge-base --is-ancestor "$base" HEAD || fail "Recipes must descend from $base"
-[[ -f $recipes/hyperflare_recipes/recipes/hy41_flash/recipe.py ]] || fail 'Missing staging Hy4.1 recipe'
-[[ $(git -C "$runtime" rev-parse HEAD) == "$revision"* ]] || fail "Expected runtime $revision"
+if [[ ! -e $runtime ]]; then
+  for i in 0 1 2; do
+    verify_patch_sha256 "$root/patches/${engine_patches[$i]}" "${engine_patch_shas[$i]}"
+  done
+  "${clone_runtime[@]}"
+  git -C "$runtime" checkout --detach "$runtime_base" || fail "Public runtime base $runtime_base is unavailable."
+  for patch in "${engine_patches[@]}"; do
+    git -C "$runtime" apply --index "$root/patches/$patch" || fail "Failed applying $patch"
+  done
+  got_runtime_tree=$(git -C "$runtime" write-tree)
+  [[ $got_runtime_tree == "$runtime_tree" ]] ||
+    fail "Runtime write-tree mismatch: expected $runtime_tree, got $got_runtime_tree"
+  git -C "$runtime" -c user.name='Hy4.1-Flash Installer' -c user.email='hy41-installer@localhost' \
+    commit --no-gpg-sign -m 'Apply verified Hy4.1-Flash RC1 patches'
+fi
+actual_recipes_tree=$(git -C "$recipes" rev-parse 'HEAD^{tree}')
+[[ $actual_recipes_tree == "$recipes_tree" ]] ||
+  fail "Expected recipes tree $recipes_tree for $gpu ($arch_key), got $actual_recipes_tree"
+actual_runtime_tree=$(git -C "$runtime" rev-parse 'HEAD^{tree}')
+[[ $actual_runtime_tree == "$runtime_tree" ]] ||
+  fail "Expected runtime tree $runtime_tree, got $actual_runtime_tree"
+[[ -f $recipes/hyperflare_recipes/recipes/hy41_flash/recipe.py ]] || fail 'Missing Hy4.1 recipe'
 grep -q HY_V4_ARGUMENT_TAGS "$runtime/ignition/preparation/runtime_core_pb2.py" || fail 'Missing wire-11 tool parser'
-printf 'Recipe HEAD %s, runtime HEAD %s\n' "$(git -C "$recipes" rev-parse HEAD)" "$(git -C "$runtime" rev-parse HEAD)"
+printf 'Recipes tree %s (HEAD %s), runtime tree %s (HEAD %s)\n' \
+  "$actual_recipes_tree" "$(git -C "$recipes" rev-parse HEAD)" \
+  "$actual_runtime_tree" "$(git -C "$runtime" rev-parse HEAD)"
 "${sync_env[@]}"
 "${install_recipes[@]}"
 "${build[@]}"

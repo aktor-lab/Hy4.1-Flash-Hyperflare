@@ -1,0 +1,2170 @@
+diff --git a/helios/proto/runtime_core.proto b/helios/proto/runtime_core.proto
+index 93bbdd0e..8ec30be0 100644
+--- a/helios/proto/runtime_core.proto
++++ b/helios/proto/runtime_core.proto
+@@ -529,6 +529,7 @@ enum ToolParserKind {
+   TML_JSON = 8;
+   TAGGED_JSON = 9;
+   DELIMITED_ARGS_JSON = 10;
++  HY_V4_ARGUMENT_TAGS = 11;
+ }
+ enum ReasoningParserKind {
+   REASONING_PARSER_UNSPECIFIED = 0;
+diff --git a/helios/src/grammar/lark_close.rs b/helios/src/grammar/lark_close.rs
+index 18cb16db..204231d0 100644
+--- a/helios/src/grammar/lark_close.rs
++++ b/helios/src/grammar/lark_close.rs
+@@ -2455,6 +2455,15 @@ impl<'a> Rewriter<'a> {
+                     "{empty_close}: \"</\" <[{id}]> {tail_lit}\n"
+                 ))?;
+             }
++            (ParameterClose::Token(id), Some(skip)) => {
++                self.push_generated_line(format!(
++                    "{}_EMPTY_CLOSE: ({skip})\n{empty_close}: {}_EMPTY_CLOSE <[{id}]>\n",
++                    self.upper, self.upper
++                ))?;
++            }
++            (ParameterClose::Token(id), None) => {
++                self.push_generated_line(format!("{empty_close}: <[{id}]>\n"))?;
++            }
+         }
+         Ok(empty_close)
+     }
+@@ -2480,6 +2489,12 @@ impl<'a> Rewriter<'a> {
+                     self.upper, self.upper, self.upper
+                 ))?;
+             }
++            ParameterClose::Token(id) => {
++                self.push_generated_line(format!(
++                    "{}_SKIP_CLOSE: {}_SKIP_RUN\n{skip_close}: {}_SKIP_CLOSE <[{id}]>\n",
++                    self.upper, self.upper, self.upper
++                ))?;
++            }
+         }
+         Ok(skip_close)
+     }
+@@ -2855,6 +2870,12 @@ impl<'a> Rewriter<'a> {
+                         self.lower, self.lower
+                     ))?;
+                 }
++                ParameterClose::Token(id) => {
++                    self.push_generated_line(format!(
++                        "{rule_name}: {}_skip_opt {terminal_name} <[{id}]> | {}_skip_opt {terminal_name} {skip_close}\n",
++                        self.lower, self.lower
++                    ))?;
++                }
+             }
+         } else {
+             match self.close_delimiter {
+@@ -2870,6 +2891,11 @@ impl<'a> Rewriter<'a> {
+                         "{upper_name}: {terminal_name} \"</\"\n{rule_name}: {upper_name} <[{id}]> {tail_lit}\n"
+                     ))?;
+                 }
++                ParameterClose::Token(id) => {
++                    self.push_generated_line(format!(
++                        "{rule_name}: {terminal_name} <[{id}]>\n"
++                    ))?;
++                }
+             }
+         }
+         self.close_terminal_cache
+@@ -2997,6 +3023,7 @@ impl<'a> Rewriter<'a> {
+         let Some(first_close_byte) = (match self.close_delimiter {
+             ParameterClose::Text(close) => close.as_bytes().first().copied(),
+             ParameterClose::Dsml(_, _) => Some(b'<'),
++            ParameterClose::Token(_) => None,
+         }) else {
+             return Ok(false);
+         };
+diff --git a/helios/src/grammar/strict.rs b/helios/src/grammar/strict.rs
+index 9549321e..ce1767f3 100644
+--- a/helios/src/grammar/strict.rs
++++ b/helios/src/grammar/strict.rs
+@@ -23,6 +23,51 @@ const QWEN_FORBIDDEN_DELIMITERS: &[&str] = &[
+     "</tool_call>",
+ ];
+ const GLM_FORBIDDEN_DELIMITERS: &[&str] = &["</arg_value>", "</tool_call>"];
++const HY_V4_FORBIDDEN_DELIMITERS: &[&str] = &[
++    "</arg_value:opensource>",
++    "</tool_call:opensource>",
++    "</tool_calls:opensource>",
++];
++
++#[derive(Clone, Copy)]
++struct ArgumentTagSyntax<'a> {
++    outer_open: &'a str,
++    outer_close: &'a str,
++    call_open: &'a str,
++    call_close: &'a str,
++    key_open: &'a str,
++    key_close: &'a str,
++    val_open: &'a str,
++    val_close: &'a str,
++    forbidden: &'a [&'a str],
++    label: &'a str,
++}
++
++const GLM_ARGUMENT_TAG_SYNTAX: ArgumentTagSyntax<'static> = ArgumentTagSyntax {
++    outer_open: "",
++    outer_close: "",
++    call_open: "<tool_call>",
++    call_close: "</tool_call>",
++    key_open: "<arg_key>",
++    key_close: "</arg_key>",
++    val_open: "<arg_value>",
++    val_close: "</arg_value>",
++    forbidden: GLM_FORBIDDEN_DELIMITERS,
++    label: "GLM",
++};
++
++const HY_V4_ARGUMENT_TAG_SYNTAX: ArgumentTagSyntax<'static> = ArgumentTagSyntax {
++    outer_open: "<tool_calls:opensource>",
++    outer_close: "</tool_calls:opensource>",
++    call_open: "<tool_call:opensource>",
++    call_close: "</tool_call:opensource>",
++    key_open: "<arg_key:opensource>",
++    key_close: "</arg_key:opensource>",
++    val_open: "<arg_value:opensource>",
++    val_close: "</arg_value:opensource>",
++    forbidden: HY_V4_FORBIDDEN_DELIMITERS,
++    label: "HyV4",
++};
+ 
+ #[derive(Clone, Copy, Debug)]
+ pub(crate) enum ToolConstraint<'a> {
+@@ -41,7 +86,8 @@ pub(crate) fn compiles_custom_tool_grammar(kind: ToolParserKind, syntax: &str) -
+     match kind {
+         ToolParserKind::Dsml
+         | ToolParserKind::QwenCoder
+-        | ToolParserKind::GlmArgumentTags => matches!(syntax, "lark" | "regex"),
++        | ToolParserKind::GlmArgumentTags
++        | ToolParserKind::HyV4ArgumentTags => matches!(syntax, "lark" | "regex"),
+         ToolParserKind::TmlJson | ToolParserKind::DelimitedArgsJson => syntax == "regex",
+         _ => false,
+     }
+@@ -55,7 +101,9 @@ pub(crate) fn compiles_forced_tool_choice(
+     use crate::output::tagged::OutputStart;
+     match kind {
+         ToolParserKind::DelimitedArgsJson => true,
+-        ToolParserKind::QwenCoder | ToolParserKind::GlmArgumentTags => !has_lark_answer,
++        ToolParserKind::QwenCoder
++        | ToolParserKind::GlmArgumentTags
++        | ToolParserKind::HyV4ArgumentTags => !has_lark_answer,
+         ToolParserKind::TmlJson => matches!(
+             start,
+             Some(OutputStart::RecipientHeader | OutputStart::RecipientFrame | OutputStart::Reasoning)
+@@ -2182,6 +2230,7 @@ fn split_top_property(root: &Value, prop_schema: &Value) -> SplitBranches {
+ pub(super) enum ParameterClose<'a> {
+     Text(&'a str),
+     Dsml(u32, &'a str),
++    Token(u32),
+ }
+ 
+ pub(super) fn forbidden_text_expr(
+@@ -2279,6 +2328,9 @@ fn build_custom_regex_with_close_subgrammar(
+                 "RAW_BODY: ({body}) \"</\"\nstart: RAW_BODY <[{id}]> {tail_lit}\n"
+             )
+         }
++        ParameterClose::Token(id) => {
++            format!("RAW_BODY: {body}\nstart: RAW_BODY <[{id}]>\n")
++        }
+     };
+     let mut g = GrammarWithLexer::from_lark(rules);
+     g.name = Some(sub_name);
+@@ -2314,6 +2366,7 @@ fn lower_raw_string_with_close_expr(
+         ParameterClose::Dsml(id, tag) => {
+             format!("\"</\" <[{id}]> {}", serde_json::to_string(tag).unwrap())
+         }
++        ParameterClose::Token(id) => format!("<[{id}]>"),
+     };
+     let obj = s_schema.as_object().unwrap();
+ 
+@@ -2364,7 +2417,10 @@ fn lower_raw_string_with_close_expr(
+     let pat = obj.get("pattern").and_then(Value::as_str);
+ 
+     let mut clauses = Vec::new();
+-    if matches!(close_delimiter, ParameterClose::Text(_)) {
++    if matches!(
++        close_delimiter,
++        ParameterClose::Text(_) | ParameterClose::Token(_)
++    ) {
+         if let Some(forbid_expr) = forbidden_text_expr(close_delimiter, forbidden_substrings) {
+             clauses.push(format!(
+                 "(/(?s:.*)/ & ~(/(?s:.*)/ ({forbid_expr}) /(?s:.*)/))"
+@@ -2402,6 +2458,9 @@ fn lower_raw_string_with_close_expr(
+             "{term}: ({body}) \"</\"\n{rname}: {term} <[{id}]> {}\n",
+             serde_json::to_string(tag).unwrap()
+         )),
++        ParameterClose::Token(id) => rules.push_str(&format!(
++            "{term}: ({body})\n{rname}: {term} <[{id}]>\n"
++        )),
+     }
+     Ok(rname)
+ }
+@@ -2604,9 +2663,20 @@ impl GrammarCompiler {
+                 presentation,
+                 &mut budget,
+             ),
+-            ToolParserKind::GlmArgumentTags => {
+-                self.compile_strict_glm(answer_constraint, envelope, plan, presentation)
+-            }
++            ToolParserKind::GlmArgumentTags => self.compile_strict_glm(
++                answer_constraint,
++                envelope,
++                plan,
++                presentation,
++                &GLM_ARGUMENT_TAG_SYNTAX,
++            ),
++            ToolParserKind::HyV4ArgumentTags => self.compile_strict_glm(
++                answer_constraint,
++                envelope,
++                plan,
++                presentation,
++                &HY_V4_ARGUMENT_TAG_SYNTAX,
++            ),
+             other => Err(grammar_err(format!(
+                 "strict function tool schemas are not supported for {other:?} tool syntax"
+             ))),
+@@ -3647,7 +3717,14 @@ impl GrammarCompiler {
+         envelope: &OutputEnvelope,
+         plan: &ToolGrammarPlan,
+         mut presentation: Option<&mut crate::output::tagged::OutputConfig>,
++        syntax: &ArgumentTagSyntax<'_>,
+     ) -> Result<RequestGrammar> {
++        let has_outer = !syntax.outer_open.is_empty();
++        let block_open = if has_outer {
++            syntax.outer_open
++        } else {
++            syntax.call_open
++        };
+         let mut rules = String::from("GLM_WS1: /\\s+/\nws: GLM_WS1?\n");
+         let mut subgrammars = Vec::new();
+         let has_structured_answer = self.prepare_answer_subgrammar(
+@@ -3657,12 +3734,45 @@ impl GrammarCompiler {
+             &mut subgrammars,
+         )?;
+         if !has_structured_answer {
+-            push_tagged_answer(&mut subgrammars, r"<tool_call>");
++            if has_outer {
++                push_tagged_answer(
++                    &mut subgrammars,
++                    &format!("{}|{}", syntax.outer_open, syntax.call_open),
++                );
++            } else {
++                push_tagged_answer(&mut subgrammars, syntax.call_open);
++            }
+         }
+ 
+-        let tc_open_id = self.token_id("<tool_call>");
+-        let tc_open_rule = self.marker("<tool_call>");
+-        let tc_close_rule = self.marker("</tool_call>");
++        let tc_open_id = self.token_id(syntax.call_open);
++        let tc_open_rule = self.marker(syntax.call_open);
++        let tc_close_rule = self.marker(syntax.call_close);
++        let key_open_id = self.token_id(syntax.key_open);
++        let key_close_id = self.token_id(syntax.key_close);
++        let val_open_id = self.token_id(syntax.val_open);
++        let val_close_id = self.token_id(syntax.val_close);
++        let key_open_rule = self.marker(syntax.key_open);
++        let key_close_rule = self.marker(syntax.key_close);
++        let val_open_rule = self.marker(syntax.val_open);
++        let val_close_rule = self.marker(syntax.val_close);
++        let val_close = match val_close_id {
++            Some(id) => ParameterClose::Token(id),
++            None => ParameterClose::Text(syntax.val_close),
++        };
++        let format_param_open = |prop_name: &str| {
++            if key_open_id.is_none() && key_close_id.is_none() && val_open_id.is_none() {
++                serde_json::to_string(&format!(
++                    "{}{prop_name}{}{}",
++                    syntax.key_open, syntax.key_close, syntax.val_open
++                ))
++                .unwrap()
++            } else {
++                format!(
++                    "{key_open_rule} {} {key_close_rule} {val_open_rule}",
++                    serde_json::to_string(prop_name).unwrap()
++                )
++            }
++        };
+         let mut call_alts = Vec::new();
+ 
+         for (t_idx, tool) in plan.tools.iter().enumerate() {
+@@ -3678,10 +3788,7 @@ impl GrammarCompiler {
+                         wire_hints(presentation.as_deref_mut(), &tool.name, !props.is_empty())?;
+                     let mut param_seq = Vec::with_capacity(props.len());
+                     for (p_idx, (prop_name, prop_schema)) in props.iter().enumerate() {
+-                        let open_lit = serde_json::to_string(&format!(
+-                            "<arg_key>{prop_name}</arg_key><arg_value>"
+-                        ))
+-                        .unwrap();
++                        let open_expr = format_param_open(prop_name);
+                         let pname = format!("glm_param_{t_idx}_{p_idx}");
+                         match split_top_property(schema, prop_schema) {
+                             SplitBranches::Pure {
+@@ -3694,11 +3801,11 @@ impl GrammarCompiler {
+                                     &tool.name,
+                                     s_sub.clone(),
+                                     &sb,
+-                                    ParameterClose::Text("</arg_value>"),
+-                                    GLM_FORBIDDEN_DELIMITERS,
++                                    val_close,
++                                    syntax.forbidden,
+                                 )?;
+                                 subgrammars.push(g);
+-                                rules.push_str(&format!("{pname}: {open_lit} @{s_sub}\n"));
++                                rules.push_str(&format!("{pname}: {open_expr} @{s_sub}\n"));
+                             }
+                             SplitBranches::Pure {
+                                 string_branch: None,
+@@ -3712,13 +3819,13 @@ impl GrammarCompiler {
+                                     &nb,
+                                 );
+                                 rules.push_str(&format!(
+-                                    "{pname}: {open_lit} {j_ref} \"</arg_value>\"\n"
++                                    "{pname}: {open_expr} {j_ref} {val_close_rule}\n"
+                                 ));
+                             }
+                             _ => {
+                                 return Err(grammar_err(format!(
+-                                    "strict tool {:?} property {prop_name:?} mixes string and non-string types, which is ambiguous in GLM argument-tag syntax",
+-                                    tool.name
++                                    "strict tool {:?} property {prop_name:?} mixes string and non-string types, which is ambiguous in {} argument-tag syntax",
++                                    tool.name, syntax.label
+                                 )));
+                             }
+                         }
+@@ -3735,30 +3842,27 @@ impl GrammarCompiler {
+                     }
+                     call_alts.push(cname);
+                 }
+-                ToolConstraint::CustomGrammar { syntax, source } => {
+-                    let open_lit =
+-                        serde_json::to_string("<arg_key>input</arg_key><arg_value>").unwrap();
++                ToolConstraint::CustomGrammar { syntax: custom_syntax, source } => {
++                    let open_expr = format_param_open("input");
+                     let pname = format!("glm_param_{t_idx}_0");
+                     let c_sub = format!("glm_c_{t_idx}");
+-                    let close = ParameterClose::Text("</arg_value>");
+-                    let forbidden = GLM_FORBIDDEN_DELIMITERS;
+-                    let g = if syntax == "lark" {
++                    let g = if custom_syntax == "lark" {
+                         build_custom_lark_with_close_subgrammar(
+                             c_sub.clone(),
+                             source,
+-                            close,
+-                            forbidden,
++                            val_close,
++                            syntax.forbidden,
+                         )?
+                     } else {
+                         build_custom_regex_with_close_subgrammar(
+                             c_sub.clone(),
+                             source,
+-                            close,
+-                            forbidden,
++                            val_close,
++                            syntax.forbidden,
+                         )?
+                     };
+                     subgrammars.push(g);
+-                    rules.push_str(&format!("{pname}: {open_lit} @{c_sub}\n"));
++                    rules.push_str(&format!("{pname}: {open_expr} @{c_sub}\n"));
+                     let cname = format!("glm_call_{t_idx}");
+                     rules.push_str(&format!(
+                         "{cname}: ws {nlit} ws {pname} ws {tc_close_rule}\n"
+@@ -3772,12 +3876,31 @@ impl GrammarCompiler {
+         }
+ 
+         if plan.tools.iter().any(|t| t.constraint.is_free()) || plan.allow_undeclared {
++            let free_key_rule = if key_close_id.is_some() {
++                "GLM_FREE_KEY: /[^<]+/\n".to_owned()
++            } else {
++                let key_close_re = syntax.key_close.replace('/', r"\/");
++                format!("GLM_FREE_KEY: (/[^<]+/ & ~(/.*{key_close_re}.*/))\n")
++            };
++            let forbid_lits = syntax
++                .forbidden
++                .iter()
++                .map(|s| serde_json::to_string(s).unwrap())
++                .collect::<Vec<_>>()
++                .join(" | ");
++            let free_val_rule = match val_close_id {
++                Some(id) => format!("glm_free_val: GLM_FREE_BODY <[{id}]>\n"),
++                None => format!(
++                    "glm_free_val[suffix={}]: GLM_FREE_BODY\n",
++                    serde_json::to_string(syntax.val_close).unwrap()
++                ),
++            };
+             let mut fg = GrammarWithLexer::from_lark(format!(
+                 "ws: /[ \\t\\r\\n]*/\n\
+-                 GLM_FREE_KEY: (/[^<]+/ & ~(/.*<\\/arg_key>.*/))\n\
+-                 GLM_FREE_BODY: (/(?s:.*)/ & ~(/(?s:.*)/ (\"</arg_value>\" | \"</tool_call>\") /(?s:.*)/))\n\
+-                 glm_free_val[suffix=\"</arg_value>\"]: GLM_FREE_BODY\n\
+-                 glm_free_arg: \"<arg_key>\" GLM_FREE_KEY \"</arg_key>\" ws \"<arg_value>\" glm_free_val\n\
++                 {free_key_rule}\
++                 GLM_FREE_BODY: (/(?s:.*)/ & ~(/(?s:.*)/ ({forbid_lits}) /(?s:.*)/))\n\
++                 {free_val_rule}\
++                 glm_free_arg: {key_open_rule} GLM_FREE_KEY {key_close_rule} ws {val_open_rule} glm_free_val\n\
+                  start: (ws glm_free_arg)* ws {tc_close_rule}\n"
+             ));
+             fg.name = Some("glm_free_tail".into());
+@@ -3802,13 +3925,31 @@ impl GrammarCompiler {
+             call_alts.push("(ws GLM_UNDECLARED_NAME @glm_free_tail)".into());
+         }
+ 
+-        rules.push_str(&format!(
+-            "tool_after_open: {}\n\
+-             tool: {tc_open_rule} tool_after_open\n",
+-            call_alts.join(" | ")
+-        ));
+         let tail_tools = if plan.single_call { "" } else { " (ws tool)*" };
+-        rules.push_str(&format!("tools: tool{tail_tools}\n"));
++        if has_outer {
++            let outer_open_rule = self.marker(syntax.outer_open);
++            let outer_close_rule = self.marker(syntax.outer_close);
++            let inner_tail = if plan.single_call {
++                ""
++            } else {
++                " (ws glm_inner_call)*"
++            };
++            rules.push_str(&format!(
++                "glm_inner_after_open: {}\n\
++                 glm_inner_call: {tc_open_rule} glm_inner_after_open\n\
++                 tool_after_open: ws glm_inner_call{inner_tail} ws {outer_close_rule}\n\
++                 tool: {outer_open_rule} tool_after_open\n\
++                 tools: tool{tail_tools}\n",
++                call_alts.join(" | ")
++            ));
++        } else {
++            rules.push_str(&format!(
++                "tool_after_open: {}\n\
++                 tool: {tc_open_rule} tool_after_open\n\
++                 tools: tool{tail_tools}\n",
++                call_alts.join(" | ")
++            ));
++        }
+ 
+         let body_branches = if has_structured_answer {
+             if plan.require_call {
+@@ -3816,21 +3957,102 @@ impl GrammarCompiler {
+             } else {
+                 "(@answer | tools)".to_owned()
+             }
++        } else if has_outer {
++            let outer_open_id = self.token_id(syntax.outer_open);
++            let outer_open_rule = self.marker(syntax.outer_open);
++            let outer_tail = syntax.outer_open.strip_prefix('<').unwrap();
++            let call_tail = syntax.call_open.strip_prefix('<').unwrap();
++            let immed_pre = Self::proper_lt_prefixes(&[syntax.outer_open, syntax.call_open]);
++            let non_outer_lt = Self::non_marker_lt_regex(&[outer_tail, call_tail], "");
++            let outer_open_lit = serde_json::to_string(syntax.outer_open).unwrap();
++            let call_open_lit = serde_json::to_string(syntax.call_open).unwrap();
++            rules.push_str(&format!(
++                "GLM_PROSE_CHAR: /[^<\\s]/\n\
++                 GLM_IMMED_LT: /{immed_pre}*{non_outer_lt}/\n"
++            ));
++            let immed_pre_tc = match outer_open_id {
++                Some(id) => {
++                    rules.push_str(&format!("glm_immed_pre_tc: /{immed_pre}+/ <[{id}]>\n"));
++                    "glm_immed_pre_tc"
++                }
++                None => {
++                    let outer_re = syntax.outer_open.replace('/', r"\/");
++                    rules.push_str(&format!("GLM_IMMED_PRE_TC: /{immed_pre}+{outer_re}/\n"));
++                    "GLM_IMMED_PRE_TC"
++                }
++            };
++            let glm_pre_tc_end = match outer_open_id {
++                Some(id) => format!("start: PRE <[{id}]>\n"),
++                None => format!("start[suffix={outer_open_lit}]: PRE\n"),
++            };
++            let mut pg = GrammarWithLexer::from_lark(format!(
++                "PRE: (/(?s:.*)/ & ~(/(?s:.*)/ ({outer_open_lit} | {call_open_lit}) /(?s:.*)/))\n{glm_pre_tc_end}"
++            ));
++            pg.name = Some("glm_pre_tc".into());
++            subgrammars.push(pg);
++
++            let mention_step = |same_tc: &str, rest: &str| {
++                format!(
++                    "ws GLM_PROSE_CHAR {rest} \
++                     | ws GLM_IMMED_LT {rest} \
++                     | ws {immed_pre_tc} {same_tc} \
++                     | ws {outer_open_rule} {same_tc}"
++                )
++            };
++            rules.push_str(&format!(
++                "glm_after: @plain_answer | @glm_pre_tc glm_after_mention\n\
++                 glm_after_mention: {}\n",
++                mention_step("glm_after_mention", "glm_after"),
++            ));
++            let post_call = if plan.single_call {
++                format!(
++                    "(ws GLM_PROSE_CHAR glm_after | ws GLM_IMMED_LT glm_after | ws {immed_pre_tc} glm_after_mention | ws {outer_open_rule} glm_after_mention)?"
++                )
++            } else {
++                format!(
++                    "(ws GLM_PROSE_CHAR glm_body | ws GLM_IMMED_LT glm_body | ws {immed_pre_tc} glm_after_tc | ws {outer_open_rule} glm_after_tc)?"
++                )
++            };
++            rules.push_str(&format!(
++                "glm_call_seq: tool_after_open {post_call}\n\
++                 glm_body: @plain_answer | @glm_pre_tc glm_after_tc\n\
++                 glm_after_tc: glm_call_seq | {}\n",
++                mention_step("glm_after_tc", "glm_body"),
++            ));
++            if plan.require_call {
++                rules.push_str(&format!(
++                    "glm_req_body: @glm_pre_tc glm_req_after_tc\n\
++                     glm_req_after_tc: glm_call_seq | {}\n",
++                    mention_step("glm_req_after_tc", "glm_req_body"),
++                ));
++                "glm_req_body".to_owned()
++            } else {
++                "glm_body".to_owned()
++            }
+         } else {
+             let mut name_alts = all_declared;
+             name_alts.push("GLM_UNDECLARED_NAME".into());
+-            let immed_pre = Self::proper_lt_prefixes(&["<tool_call>"]);
+-            let bad_pre = Self::proper_lt_prefixes(&["<arg_key>", "</tool_call>", "<tool_call>"]);
+-            let non_tc_lt = Self::non_marker_lt_regex(&["tool_call>"], "");
++            let call_tail = syntax.call_open.strip_prefix('<').unwrap();
++            let call_close_tail = syntax.call_close.strip_prefix('<').unwrap();
++            let key_tail = syntax.key_open.strip_prefix('<').unwrap();
++            let immed_pre = Self::proper_lt_prefixes(&[syntax.call_open]);
++            let bad_pre = Self::proper_lt_prefixes(&[
++                syntax.key_open,
++                syntax.call_close,
++                syntax.call_open,
++            ]);
++            let non_tc_lt = Self::non_marker_lt_regex(&[call_tail], "");
+             let non_call_lt =
+-                Self::non_marker_lt_regex(&["arg_key>", "/tool_call>", "tool_call>"], "");
++                Self::non_marker_lt_regex(&[key_tail, call_close_tail, call_tail], "");
++            let call_open_re = syntax.call_open.replace('/', r"\/");
++            let call_open_lit = serde_json::to_string(syntax.call_open).unwrap();
+             rules.push_str(&format!(
+                 "glm_any_name: {names}\n\
+                  GLM_PROSE_CHAR: /[^<>\\s]/\n\
+                  GLM_IMMED_LT: /{immed_pre}*{non_tc_lt}/\n\
+-                 GLM_IMMED_PRE_TC: /{immed_pre}+<tool_call>/\n\
++                 GLM_IMMED_PRE_TC: /{immed_pre}+{call_open_re}/\n\
+                  GLM_BAD_LT: /(?:{non_call_lt}|{bad_pre}{immed_pre}*{non_tc_lt})/\n\
+-                 GLM_BAD_PRE_TC: /{bad_pre}{immed_pre}*<tool_call>/\n",
++                 GLM_BAD_PRE_TC: /{bad_pre}{immed_pre}*{call_open_re}/\n",
+                 names = name_alts.join(" | "),
+             ));
+             let (immed_pre_tc, bad_pre_tc) = match tc_open_id {
+@@ -3846,10 +4068,10 @@ impl GrammarCompiler {
+ 
+             let glm_pre_tc_end = match tc_open_id {
+                 Some(id) => format!("start: PRE <[{id}]>\n"),
+-                None => "start[suffix=\"<tool_call>\"]: PRE\n".to_owned(),
++                None => format!("start[suffix={call_open_lit}]: PRE\n"),
+             };
+             let mut pg = GrammarWithLexer::from_lark(format!(
+-                "PRE: (/(?s:.*)/ & ~(/(?s:.*)/ \"<tool_call>\" /(?s:.*)/))\n{glm_pre_tc_end}"
++                "PRE: (/(?s:.*)/ & ~(/(?s:.*)/ {call_open_lit} /(?s:.*)/))\n{glm_pre_tc_end}"
+             ));
+             pg.name = Some("glm_pre_tc".into());
+             subgrammars.push(pg);
+@@ -3907,13 +4129,31 @@ impl GrammarCompiler {
+         if envelope.tool_body_start {
+             rules.push_str(&format!("start: tool_after_open{tail_tools} ws\n"));
+         } else if let Some(end) = envelope.reasoning_end.as_deref() {
+-            let mut rg = GrammarWithLexer::from_lark(format!(
+-                "{}start: reasoning\n",
+-                self.region("reasoning", end)
+-            ));
+-            rg.name = Some("glm_reasoning".into());
+-            subgrammars.push(rg);
+-            rules.push_str(&format!("start: @glm_reasoning ws {body_branches} ws\n"));
++            if envelope.tool_ends_reasoning {
++                let mut rd = GrammarWithLexer::from_lark(format!(
++                    "{}start: reasoning_done\n",
++                    self.delimited_region("reasoning_done", end, &[end, block_open])
++                ));
++                rd.name = Some("glm_rdone".into());
++                subgrammars.push(rd);
++                let mut rt = GrammarWithLexer::from_lark(format!(
++                    "{}start: reasoning_tool\n",
++                    self.delimited_region("reasoning_tool", block_open, &[end, block_open])
++                ));
++                rt.name = Some("glm_rtool".into());
++                subgrammars.push(rt);
++                rules.push_str(&format!(
++                    "start: (@glm_rdone ws {body_branches} | @glm_rtool tool_after_open{tail_tools}) ws\n"
++                ));
++            } else {
++                let mut rg = GrammarWithLexer::from_lark(format!(
++                    "{}start: reasoning\n",
++                    self.region("reasoning", end)
++                ));
++                rg.name = Some("glm_reasoning".into());
++                subgrammars.push(rg);
++                rules.push_str(&format!("start: @glm_reasoning ws {body_branches} ws\n"));
++            }
+         } else {
+             rules.push_str(&format!("start: ws {body_branches} ws\n"));
+         }
+@@ -9374,4 +9614,361 @@ SOURCE: /[\s\S]+/
+             "hyphenated identifier grammar must reject non-matching input"
+         );
+     }
++
++    #[test]
++    fn hy_v4_strict_grammar_supports_single_multi_nested_json_and_tool_choices() {
++        let compiler =
++            GrammarCompiler::new(&byte_tokenizer(), 320, &[256, 257], &[]).unwrap();
++        let weather_schema = json!({
++            "type": "object",
++            "properties": {
++                "city": {"type": "string"},
++                "days": {"type": "integer"},
++                "filter": {
++                    "type": "object",
++                    "properties": {
++                        "hourly": {"type": "boolean"},
++                        "metrics": {"type": "array", "items": {"type": "string"}}
++                    },
++                    "required": ["hourly", "metrics"],
++                    "additionalProperties": false
++                }
++            },
++            "required": ["city", "days", "filter"],
++            "additionalProperties": false
++        });
++        let ping_schema = json!({
++            "type": "object",
++            "properties": {},
++            "required": [],
++            "additionalProperties": false
++        });
++
++        let make_cfg = |reasoning: Option<(&str, &str, Vec<&str>)>, start: OutputStart| {
++            let mut syntax = crate::model::testing::metadata().frontend;
++            syntax.reasoning = reasoning.map(|(open, close, terminals)| ReasoningParser {
++                kind: ReasoningParserKind::ThinkTags,
++                open: open.into(),
++                close: close.into(),
++                wrapping_newlines: 0,
++                terminal_markers: terminals.into_iter().map(str::to_owned).collect(),
++            });
++            syntax.tools = Some(ToolParser {
++                kind: ToolParserKind::HyV4ArgumentTags,
++                wrapping_newlines: 0,
++                tag_separator: String::new(),
++                open: String::new(),
++                close: String::new(),
++                args_marker: String::new(),
++                call_id_marker: String::new(),
++            });
++            OutputConfig {
++                syntax,
++                control_tokens: vec![],
++                content: TaggedConfig {
++                    structured: false,
++                    start,
++                    tools: vec![
++                        json!({"type":"function","function":{"name":"weather","strict":true,"parameters":weather_schema}}),
++                        json!({"type":"function","function":{"name":"ping","strict":true,"parameters":ping_schema}}),
++                        json!({"type":"function","function":{"name":"note","parameters":{"type":"object","properties":{"text":{"type":"string"}}}}}),
++                    ],
++                },
++            }
++        };
++
++        let mut cfg = make_cfg(None, OutputStart::Content);
++        let env = OutputPipeline::grammar_envelope(&cfg).unwrap();
++        let req_single = ToolGrammarPlan {
++            tools: vec![
++                StrictToolSpec {
++                    name: "weather".into(),
++                    constraint: ToolConstraint::StrictSchema(&weather_schema),
++                },
++                StrictToolSpec {
++                    name: "ping".into(),
++                    constraint: ToolConstraint::StrictSchema(&ping_schema),
++                },
++            ],
++            syntax: Some((ToolParserKind::HyV4ArgumentTags, 0, String::new())),
++            dsml_token: None,
++            allow_undeclared: false,
++            require_call: true,
++            single_call: true,
++        };
++        compiler
++            .compile_presented_strict_tools(None, Some(&env), &req_single, Some(&mut cfg.content))
++            .unwrap();
++
++        let call_weather = concat!(
++            "<tool_call:opensource>weather",
++            "<arg_key:opensource>city</arg_key:opensource><arg_value:opensource>Berlin</arg_value:opensource>",
++            "<arg_key:opensource>days</arg_key:opensource><arg_value:opensource>5</arg_value:opensource>",
++            "<arg_key:opensource>filter</arg_key:opensource><arg_value:opensource>{\"hourly\":false,\"metrics\":[\"temp\",\"wind\"]}</arg_value:opensource>",
++            "</tool_call:opensource>"
++        );
++        let call_ping = "<tool_call:opensource>ping</tool_call:opensource>";
++        let single_wire = format!("<tool_calls:opensource>{call_weather}</tool_calls:opensource>");
++        let multi_inner_wire =
++            format!("<tool_calls:opensource>{call_weather}{call_ping}</tool_calls:opensource>");
++        let multi_block_wire = format!(
++            "<tool_calls:opensource>{call_weather}</tool_calls:opensource>\n<tool_calls:opensource>{call_ping}</tool_calls:opensource>"
++        );
++
++        assert!(!accepts_bytes(&compiler, &env, &req_single, "No tool call", 256));
++        assert!(accepts_bytes(&compiler, &env, &req_single, &single_wire, 256));
++        assert!(!accepts_bytes(&compiler, &env, &req_single, &multi_inner_wire, 256));
++        assert!(!accepts_bytes(&compiler, &env, &req_single, &multi_block_wire, 256));
++        // Wrong type for strict integer argument is rejected.
++        let bad_days = single_wire.replace(">5<", ">five<");
++        assert!(!accepts_bytes(&compiler, &env, &req_single, &bad_days, 256));
++        // Nested JSON string containing literal closing `:opensource` tags is accepted and decodes intact.
++        let nested_tag = single_wire.replace(
++            "\"wind\"",
++            "\"literal </arg_value:opensource></tool_call:opensource></tool_calls:opensource>\"",
++        );
++        assert!(accepts_bytes(&compiler, &env, &req_single, &nested_tag, 256));
++        assert_eq!(
++            decoded_args(cfg.clone(), &nested_tag)["filter"]["metrics"][1],
++            "literal </arg_value:opensource></tool_call:opensource></tool_calls:opensource>"
++        );
++
++        // Multi-tool (`single_call: false`) accepts both multiple calls inside one block and multiple blocks.
++        let req_multi = ToolGrammarPlan {
++            tools: vec![
++                StrictToolSpec {
++                    name: "weather".into(),
++                    constraint: ToolConstraint::StrictSchema(&weather_schema),
++                },
++                StrictToolSpec {
++                    name: "ping".into(),
++                    constraint: ToolConstraint::StrictSchema(&ping_schema),
++                },
++            ],
++            single_call: false,
++            ..req_single
++        };
++        assert!(accepts_bytes(&compiler, &env, &req_multi, &single_wire, 256));
++        assert!(accepts_bytes(&compiler, &env, &req_multi, &multi_inner_wire, 256));
++        assert!(accepts_bytes(&compiler, &env, &req_multi, &multi_block_wire, 256));
++
++        // `tool_choice: "auto"` with mixed strict + free + undeclared allows plain text,
++        // prose mentions of `<tool_calls:opensource>`, free/undeclared calls, and rejects bare `<tool_call:opensource>`.
++        let auto_plan = ToolGrammarPlan {
++            tools: vec![
++                StrictToolSpec {
++                    name: "weather".into(),
++                    constraint: ToolConstraint::StrictSchema(&weather_schema),
++                },
++                StrictToolSpec {
++                    name: "note".into(),
++                    constraint: ToolConstraint::Free,
++                },
++            ],
++            syntax: Some((ToolParserKind::HyV4ArgumentTags, 0, String::new())),
++            dsml_token: None,
++            allow_undeclared: true,
++            require_call: false,
++            single_call: false,
++        };
++        assert!(accepts_bytes(&compiler, &env, &auto_plan, "Plain answer.", 256));
++        assert!(accepts_bytes(
++            &compiler,
++            &env,
++            &auto_plan,
++            "Use `<tool_calls:opensource>` to wrap calls.",
++            256
++        ));
++        assert!(accepts_bytes(
++            &compiler,
++            &env,
++            &auto_plan,
++            "<tool_calls:opensource><tool_call:opensource>note<arg_key:opensource>text</arg_key:opensource><arg_value:opensource>hi</arg_value:opensource></tool_call:opensource></tool_calls:opensource>",
++            256
++        ));
++        assert!(accepts_bytes(
++            &compiler,
++            &env,
++            &auto_plan,
++            "<tool_calls:opensource><tool_call:opensource>custom_fn<arg_key:opensource>k</arg_key:opensource><arg_value:opensource>v</arg_value:opensource></tool_call:opensource></tool_calls:opensource>",
++            256
++        ));
++        // Bare `<tool_call:opensource>` outside `<tool_calls:opensource>` cannot bypass strict schema in plain text.
++        assert!(!accepts_bytes(&compiler, &env, &auto_plan, call_weather, 256));
++
++        // Reasoning with `<think:opensource>...</think:opensource>` and `terminal_markers = ["<tool_calls:opensource>"]`.
++        let reason_cfg = make_cfg(
++            Some(("<think:opensource>", "</think:opensource>", vec!["<tool_calls:opensource>"])),
++            OutputStart::Reasoning,
++        );
++        let reason_env = OutputPipeline::grammar_envelope(&reason_cfg).unwrap();
++        assert!(reason_env.tool_ends_reasoning);
++        assert!(accepts_bytes(
++            &compiler,
++            &reason_env,
++            &auto_plan,
++            &format!("thinking</think:opensource>{single_wire}"),
++            256
++        ));
++        assert!(accepts_bytes(
++            &compiler,
++            &reason_env,
++            &auto_plan,
++            &format!("thinking directly into tool{single_wire}"),
++            256
++        ));
++
++        // Custom regex and Lark tools work with `:opensource` delimiter exclusion.
++        let custom_plan = ToolGrammarPlan {
++            tools: vec![
++                StrictToolSpec {
++                    name: "sql".into(),
++                    constraint: ToolConstraint::CustomGrammar {
++                        syntax: "regex",
++                        source: "SELECT [a-z]+",
++                    },
++                },
++                StrictToolSpec {
++                    name: "patch".into(),
++                    constraint: ToolConstraint::CustomGrammar {
++                        syntax: "lark",
++                        source: "start: \"ok\" /[0-9]+/",
++                    },
++                },
++            ],
++            syntax: Some((ToolParserKind::HyV4ArgumentTags, 0, String::new())),
++            dsml_token: None,
++            allow_undeclared: false,
++            require_call: true,
++            single_call: false,
++        };
++        assert!(accepts_bytes(
++            &compiler,
++            &env,
++            &custom_plan,
++            "<tool_calls:opensource><tool_call:opensource>sql<arg_key:opensource>input</arg_key:opensource><arg_value:opensource>SELECT users</arg_value:opensource></tool_call:opensource><tool_call:opensource>patch<arg_key:opensource>input</arg_key:opensource><arg_value:opensource>ok42</arg_value:opensource></tool_call:opensource></tool_calls:opensource>",
++            256
++        ));
++        assert!(!accepts_bytes(
++            &compiler,
++            &env,
++            &custom_plan,
++            "<tool_calls:opensource><tool_call:opensource>sql<arg_key:opensource>input</arg_key:opensource><arg_value:opensource>DROP TABLE</arg_value:opensource></tool_call:opensource></tool_calls:opensource>",
++            256
++        ));
++
++        // Structured answer (`AnswerConstraint::JsonObject`) combined with `auto` vs `required`.
++        let mut g_auto_json = compiler
++            .compile_with_strict_tools(Some(AnswerConstraint::JsonObject), Some(&env), &auto_plan)
++            .unwrap();
++        for id in r#"{"answer":"sunny"}"#.bytes().map(u32::from).chain([256]) {
++            g_auto_json.advance(id).unwrap();
++        }
++        let mut g_req_json = compiler
++            .compile_with_strict_tools(Some(AnswerConstraint::JsonObject), Some(&env), &req_multi)
++            .unwrap();
++        assert!(!g_req_json.allows(u32::from(b'{')));
++        for id in multi_inner_wire.bytes().map(u32::from).chain([256]) {
++            g_req_json.advance(id).unwrap();
++        }
++    }
++
++    #[test]
++    fn hy_v4_special_token_delimiters_compile_and_accept_strict_calls() {
++        const HY_V4_SPECIALS: [&str; 10] = [
++            "<think:opensource>",
++            "</think:opensource>",
++            "<tool_calls:opensource>",
++            "</tool_calls:opensource>",
++            "<tool_call:opensource>",
++            "</tool_call:opensource>",
++            "<arg_key:opensource>",
++            "</arg_key:opensource>",
++            "<arg_value:opensource>",
++            "</arg_value:opensource>",
++        ];
++        let tokenizer = byte_tokenizer_with_special(&HY_V4_SPECIALS);
++        let tok = |s: &str| tokenizer.token_to_id(s).unwrap();
++        let delimiters: Vec<(u32, String)> = HY_V4_SPECIALS
++            .iter()
++            .map(|&s| (tok(s), s.to_owned()))
++            .collect();
++        let compiler = GrammarCompiler::new(&tokenizer, 320, &[256, 257], &delimiters).unwrap();
++        let schema = json!({
++            "type": "object",
++            "properties": {
++                "city": {"type": "string"},
++                "days": {"type": "integer"}
++            },
++            "required": ["city", "days"],
++            "additionalProperties": false
++        });
++        let mut syntax = crate::model::testing::metadata().frontend;
++        syntax.reasoning = Some(ReasoningParser {
++            kind: ReasoningParserKind::ThinkTags,
++            open: "<think:opensource>".into(),
++            close: "</think:opensource>".into(),
++            wrapping_newlines: 0,
++            terminal_markers: vec!["<tool_calls:opensource>".into()],
++        });
++        syntax.tools = Some(ToolParser {
++            kind: ToolParserKind::HyV4ArgumentTags,
++            wrapping_newlines: 0,
++            tag_separator: String::new(),
++            open: String::new(),
++            close: String::new(),
++            args_marker: String::new(),
++            call_id_marker: String::new(),
++        });
++        let cfg = OutputConfig {
++            syntax,
++            control_tokens: delimiters,
++            content: TaggedConfig {
++                structured: false,
++                start: OutputStart::Reasoning,
++                tools: vec![
++                    json!({"type":"function","function":{"name":"weather","strict":true,"parameters":schema}}),
++                ],
++            },
++        };
++        let env = OutputPipeline::grammar_envelope(&cfg).unwrap();
++        let plan = ToolGrammarPlan {
++            tools: vec![StrictToolSpec {
++                name: "weather".into(),
++                constraint: ToolConstraint::StrictSchema(&schema),
++            }],
++            syntax: Some((ToolParserKind::HyV4ArgumentTags, 0, String::new())),
++            dsml_token: None,
++            allow_undeclared: false,
++            require_call: true,
++            single_call: true,
++        };
++        let mut grammar = compiler
++            .compile_with_strict_tools(None, Some(&env), &plan)
++            .unwrap();
++        let mut ids: Vec<u32> = Vec::new();
++        ids.extend("plan".bytes().map(u32::from));
++        ids.push(tok("</think:opensource>"));
++        ids.push(tok("<tool_calls:opensource>"));
++        ids.push(tok("<tool_call:opensource>"));
++        ids.extend("weather".bytes().map(u32::from));
++        ids.push(tok("<arg_key:opensource>"));
++        ids.extend("city".bytes().map(u32::from));
++        ids.push(tok("</arg_key:opensource>"));
++        ids.push(tok("<arg_value:opensource>"));
++        ids.extend("Berlin".bytes().map(u32::from));
++        ids.push(tok("</arg_value:opensource>"));
++        ids.push(tok("<arg_key:opensource>"));
++        ids.extend("days".bytes().map(u32::from));
++        ids.push(tok("</arg_key:opensource>"));
++        ids.push(tok("<arg_value:opensource>"));
++        ids.extend("3".bytes().map(u32::from));
++        ids.push(tok("</arg_value:opensource>"));
++        ids.push(tok("</tool_call:opensource>"));
++        ids.push(tok("</tool_calls:opensource>"));
++        ids.push(256);
++        for id in ids {
++            grammar.advance(id).unwrap();
++        }
++    }
+ }
+diff --git a/helios/src/model/contract.rs b/helios/src/model/contract.rs
+index 74d3fc53..fae93491 100644
+--- a/helios/src/model/contract.rs
++++ b/helios/src/model/contract.rs
+@@ -66,7 +66,7 @@ contract_enum!(ValueSource {
+ });
+ contract_enum!(InputIndexing { Scalar = 1, SubmissionRow = 2, RequestRow = 3, PackedToken = 4, ActiveRow = 5 });
+ contract_enum!(StateAccessKind { Read = 1, Write = 2, ReadWrite = 3 });
+-contract_enum!(ToolParserKind { QwenCoder = 1, GlmArgumentTags = 2, Dsml = 3, Xtml = 4, MiniMaxXml = 5, GemmaCall = 6, Atem = 7, TmlJson = 8, TaggedJson = 9, DelimitedArgsJson = 10 });
++contract_enum!(ToolParserKind { QwenCoder = 1, GlmArgumentTags = 2, Dsml = 3, Xtml = 4, MiniMaxXml = 5, GemmaCall = 6, Atem = 7, TmlJson = 8, TaggedJson = 9, DelimitedArgsJson = 10, HyV4ArgumentTags = 11 });
+ contract_enum!(ReasoningParserKind { ThinkTags = 1, XtmlThink = 2, MmThink = 3, ChannelThought = 4, RecipientHeaders = 5, ContentHeaders = 6 });
+ contract_enum!(ImagePreparationKind { Qwen = 1, Mimo = 2, Deepseek = 3, Moonvit = 4, Step = 5, Radio = 6, DeepseekRowMajor = 7, Glm = 8, PatchMerge = 9, PaddedGrid = 10, AreaBudget = 11, MaxSidePatchMerge = 12 });
+ contract_enum!(ImageLayoutKind { Qwen = 1, Mimo = 2, Deepseek = 3, Moonvit = 4, Step = 5, Radio = 6, DeepseekRowMajor = 7, Glm = 8, Bracketed = 9, ClassToken = 10, RowBroken = 11 });
+@@ -1779,6 +1779,7 @@ impl FrontendContract {
+                     ToolParserKind::QwenCoder | ToolParserKind::GlmArgumentTags => {
+                         Some("<tool_call>")
+                     }
++                    ToolParserKind::HyV4ArgumentTags => Some("<tool_calls:opensource>"),
+                     ToolParserKind::GemmaCall => Some("<|tool_call>"),
+                     ToolParserKind::TaggedJson => Some(tool.open.as_str()),
+                     _ => None,
+@@ -1935,10 +1936,11 @@ mod tests {
+     fn recipient_syntax_requires_matching_typed_parsers_and_known_identifiers() {
+         assert_eq!(ToolParserKind::try_from(7).unwrap(), ToolParserKind::Atem);
+         assert_eq!(ToolParserKind::try_from(10).unwrap(), ToolParserKind::DelimitedArgsJson);
++        assert_eq!(ToolParserKind::try_from(11).unwrap(), ToolParserKind::HyV4ArgumentTags);
+         assert_eq!(ImagePreparationKind::try_from(12).unwrap(), ImagePreparationKind::MaxSidePatchMerge);
+         assert_eq!(ImageLayoutKind::try_from(11).unwrap(), ImageLayoutKind::RowBroken);
+         assert_eq!(ReasoningParserKind::try_from(5).unwrap(), ReasoningParserKind::RecipientHeaders);
+-        for value in [0, 11, 999] { assert!(ToolParserKind::try_from(value).is_err()); }
++        for value in [0, 12, 999] { assert!(ToolParserKind::try_from(value).is_err()); }
+         for value in [0, 7, 999] { assert!(ReasoningParserKind::try_from(value).is_err()); }
+         let mut syntax = crate::model::testing::metadata().frontend;
+         syntax.tools = Some(ToolParser {kind: ToolParserKind::Atem, wrapping_newlines: 0, tag_separator: String::new(), open: String::new(), close: String::new(), args_marker: String::new(), call_id_marker: String::new() });
+@@ -2109,6 +2111,9 @@ mod tests {
+         for (tool, (kind, open, close), marker, valid) in [
+             (ToolParserKind::QwenCoder, think, "<tool_call>", true),
+             (ToolParserKind::GlmArgumentTags, think, "<tool_call>", true),
++            (ToolParserKind::HyV4ArgumentTags, think, "<tool_calls:opensource>", true),
++            (ToolParserKind::HyV4ArgumentTags, think, "<tool_call>", false),
++            (ToolParserKind::HyV4ArgumentTags, bare, "<tool_calls:opensource>", false),
+             (ToolParserKind::GemmaCall, channel, "<|tool_call>", true),
+             (ToolParserKind::GemmaCall, think, "<|tool_call>", true),
+             (ToolParserKind::GemmaCall, channel, "<tool_call>", false),
+diff --git a/helios/src/output/argument_tags.rs b/helios/src/output/argument_tags.rs
+index 6366438b..556cc20a 100644
+--- a/helios/src/output/argument_tags.rs
++++ b/helios/src/output/argument_tags.rs
+@@ -4,7 +4,7 @@
+  * SPDX-License-Identifier: Apache-2.0
+  */
+ 
+-//! GLM think envelopes and raw-string/JSON argument tags from the chat template.
++//! GLM and Hy4.1 think envelopes and raw-string/JSON argument tags from the chat template.
+ 
+ use crate::{
+     Result,
+@@ -20,11 +20,163 @@ use crate::output::tagged::{OutputConfig, TaggedOutput};
+ pub(crate) const ARGUMENT_MARKERS: [&str; 4] =
+     ["<arg_key>", "</arg_key>", "<arg_value>", "</arg_value>"];
+ 
++/// The `:opensource` argument tags that `HyV4ArgumentTags::parse` reads.
++pub(crate) const HY_V4_ARGUMENT_MARKERS: [&str; 4] = [
++    "<arg_key:opensource>",
++    "</arg_key:opensource>",
++    "<arg_value:opensource>",
++    "</arg_value:opensource>",
++];
++
++const HY_V4_OUTER_OPEN: &str = "<tool_calls:opensource>";
++const HY_V4_OUTER_CLOSE: &str = "</tool_calls:opensource>";
++const HY_V4_CALL_OPEN: &str = "<tool_call:opensource>";
++const HY_V4_CALL_CLOSE: &str = "</tool_call:opensource>";
++
++struct ArgumentTagDelimiters {
++    label: &'static str,
++    key_open: &'static str,
++    key_close: &'static str,
++    val_open: &'static str,
++    val_close: &'static str,
++}
++
++const GLM_DELIMITERS: ArgumentTagDelimiters = ArgumentTagDelimiters {
++    label: "GLM",
++    key_open: "<arg_key>",
++    key_close: "</arg_key>",
++    val_open: "<arg_value>",
++    val_close: "</arg_value>",
++};
++
++const HY_V4_DELIMITERS: ArgumentTagDelimiters = ArgumentTagDelimiters {
++    label: "HyV4",
++    key_open: "<arg_key:opensource>",
++    key_close: "</arg_key:opensource>",
++    val_open: "<arg_value:opensource>",
++    val_close: "</arg_value:opensource>",
++};
++
++enum ParsedCallTail<'a> {
++    Done {
++        arguments: RawArguments,
++        closed: bool,
++        remaining: &'a str,
++    },
++    InJsonString,
++    IncompleteValue,
++}
++
++fn parse_argument_pairs<'a>(
++    mut rest: &'a str,
++    function: Option<&Value>,
++    strict: bool,
++    delims: &ArgumentTagDelimiters,
++    call_close: Option<&str>,
++) -> Result<ParsedCallTail<'a>> {
++    let parameters = function.and_then(|function| function.get("parameters"));
++    let properties = parameters
++        .and_then(|parameters| parameters.get("properties"))
++        .and_then(Value::as_object);
++    let additional_properties = parameters
++        .and_then(|parameters| parameters.get("additionalProperties"))
++        .filter(|v| v.is_object() || v.as_bool() == Some(true));
++    let mut arguments = RawArguments::new();
++    let mut closed = false;
++    loop {
++        rest = rest.trim_start();
++        if let Some(close) = call_close
++            && let Some(after_close) = rest.strip_prefix(close)
++        {
++            closed = true;
++            rest = after_close;
++            break;
++        }
++        if rest.is_empty() {
++            break;
++        }
++        let key = rest.strip_prefix(delims.key_open).ok_or_else(|| {
++            format!("{} tool call requires an argument key", delims.label)
++        })?;
++        let (key, tail) = key.split_once(delims.key_close).ok_or_else(|| {
++            format!("unterminated {} argument key", delims.label)
++        })?;
++        if key.is_empty() || arguments.contains_key(key) {
++            return Err(format!(
++                "{} argument names must be nonempty and unique",
++                delims.label
++            )
++            .into());
++        }
++        let value = tail.trim_start().strip_prefix(delims.val_open).ok_or_else(|| {
++            format!("{} argument requires a value tag", delims.label)
++        })?;
++        let schema = properties
++            .and_then(|p| p.get(key))
++            .or(additional_properties);
++        let Ok(container) =
++            super::tagged::container_parameter(value, schema.filter(|_| strict))
++        else {
++            return Ok(ParsedCallTail::InJsonString);
++        };
++        if let Some((parsed, remaining)) = container
++            && let Some(next) = remaining.strip_prefix(delims.val_close)
++        {
++            arguments.insert(key.to_owned(), parsed);
++            rest = next;
++            continue;
++        }
++        let Some((value, tail)) = value.split_once(delims.val_close) else {
++            return Ok(ParsedCallTail::IncompleteValue);
++        };
++        if let Some(raw_json) = strict_nonstring_raw(value, schema.filter(|_| strict)) {
++            arguments.insert(key.to_owned(), raw_json);
++        } else {
++            arguments.insert_value(key.to_owned(), &parameter_value(value, schema)?)?;
++        }
++        rest = tail;
++    }
++    Ok(ParsedCallTail::Done {
++        arguments,
++        closed,
++        remaining: rest,
++    })
++}
++
++fn starts_tagged_call(
++    text: &str,
++    key_open: &str,
++    call_close: &str,
++) -> Option<bool> {
++    let text = text.trim_start();
++    if text.is_empty() {
++        return None;
++    }
++    let end = text.find(|c: char| c == '<' || c == '>' || c.is_whitespace())?;
++    if end == 0 {
++        return Some(false);
++    }
++    let next = text[end..].trim_start();
++    if [key_open, call_close]
++        .iter()
++        .any(|tag| next.starts_with(tag))
++    {
++        Some(true)
++    } else if [key_open, call_close]
++        .iter()
++        .any(|tag| tag.starts_with(next))
++    {
++        None
++    } else {
++        Some(false)
++    }
++}
++
+ pub struct ArgumentTags;
+ impl ArgumentTags {
+     fn parse_body(body: &str, tools: &[Value], eos: bool) -> Result<Candidate> {
+         let body = body.trim();
+-        let split = body.find("<arg_key>").unwrap_or(body.len());
++        let split = body.find(GLM_DELIMITERS.key_open).unwrap_or(body.len());
+         let name = body[..split].trim();
+         if name.is_empty() {
+             return Err("tool function name is empty".into());
+@@ -32,7 +184,7 @@ impl ArgumentTags {
+         if eos && name.chars().any(|c| c == '<' || c == '>' || c.is_whitespace()) {
+             return Err("incomplete GLM tool call".into());
+         }
+-        let mut rest = &body[split..];
++        let rest = &body[split..];
+         let function = tools
+             .iter()
+             .filter_map(|tool| tool.get("function"))
+@@ -44,58 +196,14 @@ impl ArgumentTags {
+         if eos && rest.trim().is_empty() {
+             return Err("incomplete GLM tool call".into());
+         }
+-        let parameters = function.and_then(|function| function.get("parameters"));
+-        let properties = parameters
+-            .and_then(|parameters| parameters.get("properties"))
+-            .and_then(Value::as_object);
+-        let additional_properties = parameters
+-            .and_then(|parameters| parameters.get("additionalProperties"))
+-            .filter(|v| v.is_object() || v.as_bool() == Some(true));
+-        let mut arguments = RawArguments::new();
+-        while !rest.trim().is_empty() {
+-            let key = rest
+-                .trim_start()
+-                .strip_prefix("<arg_key>")
+-                .ok_or("GLM tool call requires an argument key")?;
+-            let (key, tail) = key
+-                .split_once("</arg_key>")
+-                .ok_or("unterminated GLM argument key")?;
+-            if key.is_empty() || arguments.contains_key(key) {
+-                return Err("GLM argument names must be nonempty and unique".into());
+-            }
+-            let value = tail
+-                .trim_start()
+-                .strip_prefix("<arg_value>")
+-                .ok_or("GLM argument requires a value tag")?;
+-            let schema = properties
+-                .and_then(|p| p.get(key))
+-                .or(additional_properties);
+-            let Ok(container) =
+-                super::tagged::container_parameter(value, schema.filter(|_| strict))
+-            else {
+-                return Ok(Candidate::InJsonString);
+-            };
+-            if let Some((parsed, remaining)) = container
+-                && let Some(next) = remaining.strip_prefix("</arg_value>")
+-            {
+-                arguments.insert(key.to_owned(), parsed);
+-                rest = next;
+-                continue;
+-            }
+-            let Some((value, tail)) = value.split_once("</arg_value>") else {
+-                return Ok(Candidate::IncompleteValue);
+-            };
+-            if let Some(raw_json) = strict_nonstring_raw(value, schema.filter(|_| strict)) {
+-                arguments.insert(key.to_owned(), raw_json);
+-            } else {
+-                arguments.insert_value(key.to_owned(), &parameter_value(value, schema)?)?;
+-            }
+-            rest = tail;
++        match parse_argument_pairs(rest, function, strict, &GLM_DELIMITERS, None)? {
++            ParsedCallTail::InJsonString => Ok(Candidate::InJsonString),
++            ParsedCallTail::IncompleteValue => Ok(Candidate::IncompleteValue),
++            ParsedCallTail::Done { arguments, .. } => Ok(Candidate::Complete(vec![(
++                name.to_owned(),
++                arguments.to_json_string()?,
++            )])),
+         }
+-        Ok(Candidate::Complete(vec![(
+-            name.to_owned(),
+-            arguments.to_json_string()?,
+-        )]))
+     }
+ }
+ impl ToolDialect for ArgumentTags {
+@@ -132,29 +240,139 @@ impl ToolDialect for ArgumentTags {
+     fn starts_call(text: &str) -> Option<bool> {
+         // Calls continue with the function name and an argument key or closing tag;
+         // quoted tags followed by prose remain text.
+-        let text = text.strip_prefix(Self::OPEN).unwrap_or(text).trim_start();
+-        if text.is_empty() {
+-            return None;
++        let text = text.strip_prefix(Self::OPEN).unwrap_or(text);
++        starts_tagged_call(text, GLM_DELIMITERS.key_open, Self::CLOSE)
++    }
++}
++
++pub struct HyV4ArgumentTags;
++impl HyV4ArgumentTags {
++    fn parse_body(
++        body: &str,
++        tools: &[Value],
++        allow_unclosed_call: bool,
++        eos: bool,
++    ) -> Result<Candidate> {
++        let mut rest = body.trim();
++        if rest.is_empty() {
++            return Err("HyV4 tool call requires a call tag".into());
+         }
+-        let end = text.find(|c: char| c == '<' || c == '>' || c.is_whitespace())?;
+-        if end == 0 {
+-            return Some(false);
++        let mut calls = Vec::new();
++        while !rest.is_empty() {
++            let after_open = rest
++                .strip_prefix(HY_V4_CALL_OPEN)
++                .ok_or("HyV4 tool call requires a call tag")?;
++            let split = match (
++                after_open.find(HY_V4_DELIMITERS.key_open),
++                after_open.find(HY_V4_CALL_CLOSE),
++            ) {
++                (Some(a), Some(c)) => a.min(c),
++                (Some(a), None) => a,
++                (None, Some(c)) => c,
++                (None, None) => after_open.len(),
++            };
++            let name = after_open[..split].trim();
++            if name.is_empty() {
++                return Err("tool function name is empty".into());
++            }
++            if name.chars().any(|c| c == '<' || c == '>' || c.is_whitespace()) {
++                return Err("incomplete HyV4 tool call".into());
++            }
++            let function = tools
++                .iter()
++                .filter_map(|tool| tool.get("function"))
++                .find(|function| function.get("name").and_then(Value::as_str) == Some(name));
++            let strict = function.is_some_and(|f| f["strict"].as_bool() == Some(true));
++            let tail = &after_open[split..];
++            match parse_argument_pairs(
++                tail,
++                function,
++                strict,
++                &HY_V4_DELIMITERS,
++                Some(HY_V4_CALL_CLOSE),
++            )? {
++                ParsedCallTail::InJsonString => return Ok(Candidate::InJsonString),
++                ParsedCallTail::IncompleteValue => return Ok(Candidate::IncompleteValue),
++                ParsedCallTail::Done {
++                    arguments,
++                    closed,
++                    remaining,
++                } => {
++                    if !closed {
++                        if strict {
++                            return Err("incomplete strict HyV4 tool call".into());
++                        }
++                        if !allow_unclosed_call || arguments.is_empty() {
++                            return Err("incomplete HyV4 tool call".into());
++                        }
++                        if eos && !remaining.trim().is_empty() {
++                            return Err("incomplete HyV4 tool call".into());
++                        }
++                    }
++                    calls.push((name.to_owned(), arguments.to_json_string()?));
++                    rest = remaining.trim_start();
++                }
++            }
+         }
+-        let next = text[end..].trim_start();
+-        if ["<arg_key>", "</tool_call>"]
+-            .iter()
+-            .any(|tag| next.starts_with(tag))
+-        {
+-            Some(true)
+-        } else if ["<arg_key>", "</tool_call>"]
+-            .iter()
+-            .any(|tag| tag.starts_with(next))
+-        {
+-            None
+-        } else {
+-            Some(false)
++        Ok(Candidate::Complete(calls))
++    }
++}
++impl ToolDialect for HyV4ArgumentTags {
++    const NAME: &'static str = "HyV4";
++    const TRIM_NEWLINES: bool = false;
++    const OPEN: &'static str = HY_V4_OUTER_OPEN;
++    const CLOSE: &'static str = HY_V4_OUTER_CLOSE;
++    const FUNCTION: Option<(&'static str, &'static str)> =
++        Some((HY_V4_CALL_OPEN, HY_V4_CALL_CLOSE));
++
++    fn parse(body: &str, tools: &[Value]) -> Result<Vec<(String, String)>> {
++        match Self::parse_body(body, tools, false, false)? {
++            Candidate::Complete(calls) => Ok(calls),
++            Candidate::InJsonString => Err("incomplete JSON argument".into()),
++            Candidate::IncompleteValue => Err("unterminated HyV4 argument value".into()),
++        }
++    }
++    fn parse_candidate(body: &str, tools: &[Value]) -> Result<Candidate> {
++        Self::parse_body(body, tools, true, false)
++    }
++    fn scan_value_end(tail: &str) -> std::result::Result<usize, usize> {
++        const CLOSE: &str = "</arg_value:opensource>";
++        match tail.find(CLOSE) {
++            Some(at) => Ok(at + CLOSE.len()),
++            None => Err(tail.len() - super::tagged::partial_marker(tail, &[CLOSE])),
++        }
++    }
++    fn parse_eos(body: &str, tools: &[Value]) -> Result<Vec<(String, String)>> {
++        match Self::parse_body(body, tools, true, true)? {
++            Candidate::Complete(calls) => Ok(calls),
++            Candidate::InJsonString | Candidate::IncompleteValue => {
++                Err("incomplete HyV4 tool call".into())
++            }
+         }
+     }
++    fn starts_call(text: &str) -> Option<bool> {
++        // Calls begin with `<tool_calls:opensource><tool_call:opensource>NAME` (or a
++        // subsequent `<tool_call:opensource>NAME` inside an open block) followed by an
++        // argument key or closing call tag; prose tag mentions remain answer text.
++        let inner = if let Some(after_outer) = text.strip_prefix(Self::OPEN) {
++            let after_outer = after_outer.trim_start();
++            if after_outer.is_empty() {
++                return None;
++            }
++            if let Some(after_call) = after_outer.strip_prefix(HY_V4_CALL_OPEN) {
++                after_call
++            } else if HY_V4_CALL_OPEN.starts_with(after_outer) {
++                return None;
++            } else {
++                return Some(false);
++            }
++        } else if let Some(after_call) = text.strip_prefix(HY_V4_CALL_OPEN) {
++            after_call
++        } else {
++            return Some(false);
++        };
++        starts_tagged_call(inner, HY_V4_DELIMITERS.key_open, HY_V4_CALL_CLOSE)
++    }
+ }
+ 
+ #[cfg(test)]
+@@ -934,4 +1152,235 @@ mod tests {
+         .unwrap();
+         assert_eq!(args["text"].as_str().unwrap(), repeated);
+     }
++
++    type HyV4ArgumentTagOutput = TaggedOutput<HyV4ArgumentTags>;
++
++    fn hy_v4_syntax(terminal_markers: Vec<String>) -> crate::model::contract::FrontendContract {
++        let mut syntax = crate::model::testing::metadata().frontend;
++        syntax.tools = Some(crate::model::contract::ToolParser {
++            kind: crate::model::contract::ToolParserKind::HyV4ArgumentTags,
++            wrapping_newlines: 0,
++            tag_separator: String::new(),
++            open: String::new(),
++            close: String::new(),
++            args_marker: String::new(),
++            call_id_marker: String::new(),
++        });
++        syntax.reasoning = Some(crate::model::contract::ReasoningParser {
++            kind: crate::model::contract::ReasoningParserKind::ThinkTags,
++            open: "<think:opensource>".into(),
++            close: "</think:opensource>".into(),
++            wrapping_newlines: 0,
++            terminal_markers,
++        });
++        syntax
++    }
++
++    #[test]
++    fn hy_v4_declared_markers_cover_outer_call_and_argument_tags() {
++        let syntax = hy_v4_syntax(vec!["<tool_calls:opensource>".into()]);
++        let declared = crate::output::OutputPipeline::declared_markers(&syntax);
++        for marker in [
++            "<think:opensource>",
++            "</think:opensource>",
++            "<tool_calls:opensource>",
++            "</tool_calls:opensource>",
++            "<tool_call:opensource>",
++            "</tool_call:opensource>",
++            "<arg_key:opensource>",
++            "</arg_key:opensource>",
++            "<arg_value:opensource>",
++            "</arg_value:opensource>",
++        ] {
++            assert!(declared.contains(&marker), "missing {marker} in {declared:?}");
++        }
++    }
++
++    #[test]
++    fn hy_v4_streams_reasoning_single_and_multi_tool_nested_json_across_every_split() {
++        let syntax = hy_v4_syntax(vec![]);
++        let text = concat!(
++            "plan α</think:opensource>Intro\n",
++            "<tool_calls:opensource>",
++            "<tool_call:opensource>run",
++            "<arg_key:opensource>text</arg_key:opensource><arg_value:opensource>\nhello α\n</arg_value:opensource>",
++            "<arg_key:opensource>count</arg_key:opensource><arg_value:opensource>2</arg_value:opensource>",
++            "<arg_key:opensource>enabled</arg_key:opensource><arg_value:opensource>true</arg_value:opensource>",
++            "<arg_key:opensource>items</arg_key:opensource><arg_value:opensource>[1,{\"k\":[2,3]}]</arg_value:opensource>",
++            "<arg_key:opensource>options</arg_key:opensource><arg_value:opensource>{\"nested\":{\"x\":1},\"tags\":[\"a\",\"b\"]}</arg_value:opensource>",
++            "<arg_key:opensource>empty</arg_key:opensource><arg_value:opensource>null</arg_value:opensource>",
++            "</tool_call:opensource>",
++            "<tool_call:opensource>run</tool_call:opensource>",
++            "</tool_calls:opensource>",
++            "\nTail"
++        );
++        for split in text.char_indices().map(|(at, _)| at).chain([text.len()]) {
++            let mut parser = crate::output::OutputPipeline::new(crate::output::OutputConfig {
++                syntax: syntax.clone(),
++                control_tokens: vec![],
++                content: config(),
++            });
++            let mut output = Accumulator::new("hy4".into());
++            output
++                .apply(parser.push(Input::Text(&text[..split])).unwrap())
++                .unwrap();
++            output
++                .apply(parser.push(Input::Text(&text[split..])).unwrap())
++                .unwrap();
++            output
++                .apply(parser.finish(Termination::Eos).unwrap())
++                .unwrap();
++            output.finish().unwrap();
++            let message = output.message();
++            assert_eq!(message["reasoning_content"], "plan α", "split {split}");
++            assert_eq!(message["content"], "Intro\n\nTail", "split {split}");
++            let calls = message["tool_calls"].as_array().unwrap();
++            assert_eq!(calls.len(), 2, "split {split}");
++            assert_eq!(calls[0]["function"]["name"], "run");
++            let args0: Value =
++                serde_json::from_str(calls[0]["function"]["arguments"].as_str().unwrap()).unwrap();
++            assert_eq!(
++                args0,
++                json!({
++                    "text": "\nhello α\n",
++                    "count": 2,
++                    "enabled": true,
++                    "items": [1, {"k": [2, 3]}],
++                    "options": {"nested": {"x": 1}, "tags": ["a", "b"]},
++                    "empty": null
++                }),
++                "split {split}"
++            );
++            assert_eq!(calls[1]["function"]["name"], "run");
++            assert_eq!(calls[1]["function"]["arguments"], "{}");
++        }
++    }
++
++    #[test]
++    fn hy_v4_implicit_reasoning_end_prose_mentions_and_literal_closing_tags() {
++        let syntax = hy_v4_syntax(vec!["<tool_calls:opensource>".into()]);
++        let implicit = concat!(
++            "Need to run.",
++            "<tool_calls:opensource>",
++            "<tool_call:opensource>run",
++            "<arg_key:opensource>text</arg_key:opensource>",
++            "<arg_value:opensource>literal </tool_call:opensource> and </tool_calls:opensource></arg_value:opensource>",
++            "</tool_call:opensource>",
++            "</tool_calls:opensource>"
++        );
++        for split in implicit.char_indices().map(|(at, _)| at) {
++            let mut parser = crate::output::OutputPipeline::new(crate::output::OutputConfig {
++                syntax: syntax.clone(),
++                control_tokens: vec![],
++                content: config(),
++            });
++            let mut output = Accumulator::new("hy4-implicit".into());
++            output
++                .apply(parser.push(Input::Text(&implicit[..split])).unwrap())
++                .unwrap();
++            output
++                .apply(parser.push(Input::Text(&implicit[split..])).unwrap())
++                .unwrap();
++            output
++                .apply(parser.finish(Termination::Eos).unwrap())
++                .unwrap();
++            output.finish().unwrap();
++            let message = output.message();
++            assert_eq!(message["reasoning_content"], "Need to run.", "split {split}");
++            let args: Value = serde_json::from_str(
++                message["tool_calls"][0]["function"]["arguments"]
++                    .as_str()
++                    .unwrap(),
++            )
++            .unwrap();
++            assert_eq!(
++                args,
++                json!({"text": "literal </tool_call:opensource> and </tool_calls:opensource>"}),
++                "split {split}"
++            );
++        }
++
++        // Prose mentions of `<tool_calls:opensource>` and `<tool_call:opensource>` stay content.
++        for prose in [
++            "The `<tool_calls:opensource>` tag wraps calls.",
++            "Write <tool_call:opensource> or `<tool_call:opensource>run` literally.",
++        ] {
++            let mut parser = HyV4ArgumentTagOutput::new(OutputConfig {
++                start: crate::output::tagged::OutputStart::Content,
++                ..config()
++            });
++            let mut output = Accumulator::new("hy4-prose".into());
++            output.apply(parser.push(Input::Text(prose)).unwrap()).unwrap();
++            output
++                .apply(parser.finish(Termination::Eos).unwrap())
++                .unwrap();
++            output.finish().unwrap();
++            assert_eq!(output.message()["content"], prose);
++            assert!(output.message()["tool_calls"].is_null());
++        }
++    }
++
++    #[test]
++    fn hy_v4_eos_recovery_strict_rejection_and_truncation() {
++        let mixed_tools = vec![
++            json!({"type":"function", "function": {
++                "name":"strict_run", "strict":true,
++                "parameters":{"type":"object", "additionalProperties":false, "required":["text"],
++                    "properties":{"text":{"type":"string"}}}
++            }}),
++            json!({"type":"function", "function": {
++                "name":"loose_run",
++                "parameters":{"type":"object", "properties":{"text":{"type":"string"}}}
++            }}),
++        ];
++        // Strict call missing `</tool_call:opensource>` fails at EOS.
++        let mut strict_parser = HyV4ArgumentTagOutput::new(OutputConfig {
++            start: crate::output::tagged::OutputStart::Content,
++            tools: mixed_tools.clone(),
++            ..config()
++        });
++        strict_parser
++            .push(Input::Text(
++                "<tool_calls:opensource><tool_call:opensource>strict_run<arg_key:opensource>text</arg_key:opensource><arg_value:opensource>ok</arg_value:opensource>",
++            ))
++            .unwrap();
++        assert!(strict_parser.finish(Termination::Eos).is_err());
++
++        // Non-strict call with complete argument recovers at EOS.
++        let mut loose_parser = HyV4ArgumentTagOutput::new(OutputConfig {
++            start: crate::output::tagged::OutputStart::Content,
++            tools: mixed_tools,
++            ..config()
++        });
++        let mut output = Accumulator::new("hy4-loose".into());
++        output
++            .apply(
++                loose_parser
++                    .push(Input::Text(
++                        "<tool_calls:opensource><tool_call:opensource>loose_run<arg_key:opensource>text</arg_key:opensource><arg_value:opensource>ok</arg_value:opensource>",
++                    ))
++                    .unwrap(),
++            )
++            .unwrap();
++        output
++            .apply(loose_parser.finish(Termination::Eos).unwrap())
++            .unwrap();
++        output.finish().unwrap();
++        assert_eq!(
++            output.message()["tool_calls"][0]["function"]["arguments"],
++            r#"{"text":"ok"}"#
++        );
++
++        // Truncation on OutputLimit omits incomplete calls.
++        let mut trunc_parser = HyV4ArgumentTagOutput::new(OutputConfig {
++            start: crate::output::tagged::OutputStart::Content,
++            ..config()
++        });
++        trunc_parser
++            .push(Input::Text(
++                "<tool_calls:opensource><tool_call:opensource>run<arg_key:opensource>text</arg_key:opensource><arg_value:opensource>cut",
++            ))
++            .unwrap();
++        assert!(trunc_parser.finish(Termination::OutputLimit).unwrap().is_empty());
++    }
+ }
+diff --git a/helios/src/output/pipeline.rs b/helios/src/output/pipeline.rs
+index 800f4841..ec3932ee 100644
+--- a/helios/src/output/pipeline.rs
++++ b/helios/src/output/pipeline.rs
+@@ -44,6 +44,7 @@ pub enum OutputPipeline {
+     FunctionTags(TaggedOutput<super::chatml::FunctionTags<true>>),
+     CompactFunctionTags(TaggedOutput<super::chatml::FunctionTags<false>>),
+     ArgumentTags(TaggedOutput<super::argument_tags::ArgumentTags>),
++    HyV4ArgumentTags(TaggedOutput<super::argument_tags::HyV4ArgumentTags>),
+     Dsml(super::dsml::DsmlOutput<false>),
+     SpacedDsml(super::dsml::DsmlOutput<true>),
+     Xtml(super::xtml::XtmlOutput),
+@@ -76,6 +77,7 @@ macro_rules! dispatch {
+             OutputPipeline::FunctionTags($parser) => $body,
+             OutputPipeline::CompactFunctionTags($parser) => $body,
+             OutputPipeline::ArgumentTags($parser) => $body,
++            OutputPipeline::HyV4ArgumentTags($parser) => $body,
+             OutputPipeline::Dsml($parser) => $body,
+             OutputPipeline::SpacedDsml($parser) => $body,
+             OutputPipeline::Xtml($parser) => $body,
+@@ -119,6 +121,9 @@ impl OutputPipeline {
+             Some((ToolParserKind::GlmArgumentTags, _, _)) => Self::ArgumentTags(
+                 TaggedOutput::new(config.content).with_reasoning(reasoning, &config.control_tokens),
+             ),
++            Some((ToolParserKind::HyV4ArgumentTags, _, _)) => Self::HyV4ArgumentTags(
++                TaggedOutput::new(config.content).with_reasoning(reasoning, &config.control_tokens),
++            ),
+             Some((ToolParserKind::Dsml, _, " ")) => {
+                 Self::SpacedDsml(super::dsml::DsmlOutput::new(config.content).with_special_tokens(config.control_tokens))
+             }
+@@ -158,6 +163,7 @@ impl OutputPipeline {
+                 ToolParserKind::Dsml
+                 | ToolParserKind::QwenCoder
+                 | ToolParserKind::GlmArgumentTags
++                | ToolParserKind::HyV4ArgumentTags
+                 | ToolParserKind::MiniMaxXml
+                 | ToolParserKind::GemmaCall
+                 | ToolParserKind::TaggedJson
+@@ -182,6 +188,7 @@ impl OutputPipeline {
+             }
+             ToolParserKind::QwenCoder
+             | ToolParserKind::GlmArgumentTags
++            | ToolParserKind::HyV4ArgumentTags
+             | ToolParserKind::Dsml
+             | ToolParserKind::MiniMaxXml
+             | ToolParserKind::GemmaCall
+@@ -214,6 +221,11 @@ impl OutputPipeline {
+                     super::argument_tags::ARGUMENT_MARKERS.to_vec(),
+                 ]
+                 .concat(),
++                ToolParserKind::HyV4ArgumentTags => [
++                    dialect::<super::argument_tags::HyV4ArgumentTags>(),
++                    super::argument_tags::HY_V4_ARGUMENT_MARKERS.to_vec(),
++                ]
++                .concat(),
+                 ToolParserKind::MiniMaxXml => dialect::<super::minimax_xml::MiniMaxXml>(),
+                 ToolParserKind::GemmaCall => dialect::<super::gemma_call::GemmaCall>(),
+                 ToolParserKind::TaggedJson => vec![tools.open.as_str(), tools.close.as_str()],
+@@ -290,6 +302,11 @@ impl OutputPipeline {
+                     &config.content,
+                 )
+             }
++            Some((ToolParserKind::HyV4ArgumentTags, _, _)) => {
++                TaggedOutput::<super::argument_tags::HyV4ArgumentTags>::grammar_envelope(
++                    &config.content,
++                )
++            }
+             Some((ToolParserKind::Dsml, _, " ")) => {
+                 super::dsml::DsmlOutput::<true>::grammar_envelope(&config.content)
+             }
+diff --git a/helios/src/runtime_core/protobuf.rs b/helios/src/runtime_core/protobuf.rs
+index 2fa32306..f90d5544 100644
+--- a/helios/src/runtime_core/protobuf.rs
++++ b/helios/src/runtime_core/protobuf.rs
+@@ -1763,6 +1763,11 @@ mod tests {
+                 ToolParserKind::Dsml,
+                 "<｜DSML｜tool_calls><｜DSML｜invoke name=\"lookup\"></｜DSML｜invoke></｜DSML｜tool_calls>",
+             ),
++            (
++                11,
++                ToolParserKind::HyV4ArgumentTags,
++                "<tool_calls:opensource><tool_call:opensource>lookup</tool_call:opensource></tool_calls:opensource>",
++            ),
+         ] {
+             let tool = wire::ToolParser::decode(&[0x08, kind][..]).unwrap();
+             let reason =
+diff --git a/helios/src/server/grpc.rs b/helios/src/server/grpc.rs
+index 1659dbe1..a44aa02a 100644
+--- a/helios/src/server/grpc.rs
++++ b/helios/src/server/grpc.rs
+@@ -69,6 +69,7 @@ fn tool_parser_kind_name(kind: ToolParserKind) -> &'static str {
+         ToolParserKind::TmlJson => "tml_json",
+         ToolParserKind::TaggedJson => "tagged_json",
+         ToolParserKind::DelimitedArgsJson => "delimited_args_json",
++        ToolParserKind::HyV4ArgumentTags => "hy_v4_argument_tags",
+     }
+ }
+ 
+@@ -80,6 +81,7 @@ fn supports_strict_tools_dialect(kind: ToolParserKind) -> bool {
+             | ToolParserKind::Dsml
+             | ToolParserKind::QwenCoder
+             | ToolParserKind::GlmArgumentTags
++            | ToolParserKind::HyV4ArgumentTags
+     )
+ }
+ 
+diff --git a/helios/src/server/protocol/decode.rs b/helios/src/server/protocol/decode.rs
+index 8a5224a3..1226bc13 100644
+--- a/helios/src/server/protocol/decode.rs
++++ b/helios/src/server/protocol/decode.rs
+@@ -4495,6 +4495,7 @@ SOURCE: /[\s\S]+/
+         for (kind, call) in [
+             (ToolParserKind::QwenCoder, "<tool_call><function=get_weather></function></tool_call>"),
+             (ToolParserKind::GlmArgumentTags, "<tool_call>get_weather</tool_call>"),
++            (ToolParserKind::HyV4ArgumentTags, "<tool_calls:opensource><tool_call:opensource>get_weather</tool_call:opensource></tool_calls:opensource>"),
+             (ToolParserKind::GemmaCall, ""),
+         ] {
+             config.contract.frontend.tools.as_mut().unwrap().kind = kind;
+@@ -4640,7 +4641,11 @@ SOURCE: /[\s\S]+/
+ 
+         let (frontend, compiler, mut config) = native(PromptEncoder::Jinja);
+         config.contract.frontend.reasoning = None;
+-        for kind in [ToolParserKind::QwenCoder, ToolParserKind::GlmArgumentTags] {
++        for kind in [
++            ToolParserKind::QwenCoder,
++            ToolParserKind::GlmArgumentTags,
++            ToolParserKind::HyV4ArgumentTags,
++        ] {
+             config.contract.frontend.tools.as_mut().unwrap().kind = kind;
+             for choice in [json!("required"), named.clone()] {
+                 for schema in &invalid_schemas {
+diff --git a/helios/src/server/protocol/tests.rs b/helios/src/server/protocol/tests.rs
+index abe93aa6..b74ef9d0 100644
+--- a/helios/src/server/protocol/tests.rs
++++ b/helios/src/server/protocol/tests.rs
+@@ -497,6 +497,12 @@ fn auto_tool_choice_returns_unknown_calls_across_parsers_and_protocols() {
+             "",
+             "<tool_call>missing__lookup<arg_key>query</arg_key><arg_value>café</arg_value></tool_call>",
+         ),
++        (
++            ToolParserKind::HyV4ArgumentTags,
++            0,
++            "",
++            "<tool_calls:opensource><tool_call:opensource>missing__lookup<arg_key:opensource>query</arg_key:opensource><arg_value:opensource>café</arg_value:opensource></tool_call:opensource></tool_calls:opensource>",
++        ),
+         (
+             ToolParserKind::Dsml,
+             0,
+@@ -2850,6 +2856,16 @@ fn strict_tool_wires_reach_encoder_only_after_parser_completion() {
+             invalid: "<tool_call>lookup<arg_key>q</arg_key><arg_value>x</arg_value></tool_call>",
+             truncated: "<tool_call>lookup<arg_key>q</arg_key><arg_value>ok",
+         },
++        Case {
++            name: "HyV4",
++            kind: ToolParserKind::HyV4ArgumentTags,
++            separator: "",
++            start: OutputStart::Content,
++            controls: &[],
++            valid: "<tool_calls:opensource><tool_call:opensource>lookup<arg_key:opensource>q</arg_key:opensource><arg_value:opensource>ok</arg_value:opensource></tool_call:opensource></tool_calls:opensource>",
++            invalid: "<tool_calls:opensource><tool_call:opensource>lookup<arg_key:opensource>q</arg_key:opensource><arg_value:opensource>x</arg_value:opensource></tool_call:opensource></tool_calls:opensource>",
++            truncated: "<tool_calls:opensource><tool_call:opensource>lookup<arg_key:opensource>q</arg_key:opensource><arg_value:opensource>ok",
++        },
+         Case {
+             name: "DSML",
+             kind: ToolParserKind::Dsml,
+@@ -3033,6 +3049,9 @@ fn strict_tool_wires_reach_encoder_only_after_parser_completion() {
+             ToolParserKind::GlmArgumentTags => {
+                 Some("<tool_call>lookup<arg_key>q</arg_key><arg_value>ok</arg_value>")
+             }
++            ToolParserKind::HyV4ArgumentTags => Some(
++                "<tool_calls:opensource><tool_call:opensource>lookup<arg_key:opensource>q</arg_key:opensource><arg_value:opensource>ok</arg_value:opensource>",
++            ),
+             _ => None,
+         } {
+             let mut parser = make_parser();
+@@ -3084,6 +3103,14 @@ fn unclosed_tagged_tool_calls_at_eos_match_protocol_and_control_semantics() {
+             undeclared_unclosed: "<tool_call>missing__lookup<arg_key>query</arg_key><arg_value>café</arg_value>",
+             two_calls_second_unclosed: "<tool_call>lookup<arg_key>query</arg_key><arg_value>first</arg_value></tool_call><tool_call>lookup<arg_key>query</arg_key><arg_value>second</arg_value>",
+         },
++        Case {
++            name: "hy_v4",
++            kind: ToolParserKind::HyV4ArgumentTags,
++            wrapping_newlines: 0,
++            declared_unclosed: "Answer.<tool_calls:opensource><tool_call:opensource>lookup<arg_key:opensource>query</arg_key:opensource><arg_value:opensource>café</arg_value:opensource>",
++            undeclared_unclosed: "<tool_calls:opensource><tool_call:opensource>missing__lookup<arg_key:opensource>query</arg_key:opensource><arg_value:opensource>café</arg_value:opensource>",
++            two_calls_second_unclosed: "<tool_calls:opensource><tool_call:opensource>lookup<arg_key:opensource>query</arg_key:opensource><arg_value:opensource>first</arg_value:opensource></tool_call:opensource><tool_call:opensource>lookup<arg_key:opensource>query</arg_key:opensource><arg_value:opensource>second</arg_value:opensource>",
++        },
+         Case {
+             name: "qwen",
+             kind: ToolParserKind::QwenCoder,
+@@ -5080,3 +5107,135 @@ fn chat_multi_choice_decode_encoding_per_choice_tool_limit_and_streaming_headers
+     assert_eq!(resp["usage"]["completion_tokens"], 10);
+     assert_eq!(resp["usage"]["prompt_tokens_details"]["cached_tokens"], 5);
+ }
++
++#[test]
++fn hy_v4_protocol_streams_multi_tool_nested_json_deltas_and_final_message() {
++    use crate::{
++        model::contract::{ReasoningParser, ReasoningParserKind, ToolParser, ToolParserKind},
++        output::{Input as OutputInput, OutputConfig, OutputPipeline, tagged},
++    };
++
++    let mut syntax = crate::model::testing::metadata().frontend;
++    syntax.reasoning = Some(ReasoningParser {
++        kind: ReasoningParserKind::ThinkTags,
++        open: "<think:opensource>".into(),
++        close: "</think:opensource>".into(),
++        wrapping_newlines: 0,
++        terminal_markers: vec!["<tool_calls:opensource>".into()],
++    });
++    syntax.tools = Some(ToolParser {
++        kind: ToolParserKind::HyV4ArgumentTags,
++        wrapping_newlines: 0,
++        tag_separator: String::new(),
++        open: String::new(),
++        close: String::new(),
++        args_marker: String::new(),
++        call_id_marker: String::new(),
++    });
++    let tools = vec![
++        json!({"type":"function","function":{"name":"search","parameters":{"type":"object","properties":{"query":{"type":"string"},"filters":{"type":"object"}}}}}),
++        json!({"type":"function","function":{"name":"fetch","parameters":{"type":"object","properties":{"ids":{"type":"array"}}}}}),
++    ];
++    let mut parser = OutputPipeline::new(OutputConfig {
++        syntax,
++        control_tokens: vec![],
++        content: tagged::OutputConfig {
++            structured: false,
++            start: tagged::OutputStart::Reasoning,
++            tools,
++        },
++    });
++    let mut enc = Encoder::new(
++        Protocol::Chat,
++        "hy4-stream".into(),
++        "hy4.1-flash".into(),
++        1,
++        1,
++        vec![PromptUsage {
++            tokens: 10,
++            image_tokens: 0,
++        }],
++        vec![
++            inference::Tool {
++                name: "search".into(),
++                namespace: None,
++                namespace_description: None,
++                description: String::new(),
++                parameters: json!({"type":"object","properties":{"query":{"type":"string"},"filters":{"type":"object"}}}),
++                raw_parameters: None,
++                declared_parameters: true,
++                defer_loading: false,
++                strict: false,
++                custom: false,
++                grammar: None,
++            },
++            inference::Tool {
++                name: "fetch".into(),
++                namespace: None,
++                namespace_description: None,
++                description: String::new(),
++                parameters: json!({"type":"object","properties":{"ids":{"type":"array"}}}),
++                raw_parameters: None,
++                declared_parameters: true,
++                defer_loading: false,
++                strict: false,
++                custom: false,
++                grammar: None,
++            },
++        ],
++        ToolChoice::Auto,
++        true,
++        true,
++        json!({}),
++    );
++    let _ = enc.start();
++    let wire = concat!(
++        "checking",
++        "<tool_calls:opensource>",
++        "<tool_call:opensource>search",
++        "<arg_key:opensource>query</arg_key:opensource><arg_value:opensource>rust</arg_value:opensource>",
++        "<arg_key:opensource>filters</arg_key:opensource><arg_value:opensource>{\"lang\":[\"en\",\"de\"],\"limit\":5}</arg_value:opensource>",
++        "</tool_call:opensource>",
++        "<tool_call:opensource>fetch",
++        "<arg_key:opensource>ids</arg_key:opensource><arg_value:opensource>[10,20]</arg_value:opensource>",
++        "</tool_call:opensource>",
++        "</tool_calls:opensource>"
++    );
++    let mut streamed_calls: Vec<Value> = Vec::new();
++    for ch in wire.chars() {
++        let piece = ch.to_string();
++        let events = parser.push(OutputInput::Text(&piece)).unwrap();
++        for frame in enc.apply(0, events).unwrap() {
++            if let Some(arr) = frame.data["choices"][0]["delta"]["tool_calls"].as_array() {
++                streamed_calls.extend(arr.iter().cloned());
++            }
++        }
++    }
++    let tail = parser.finish(Termination::Eos).unwrap();
++    for frame in enc.apply(0, tail).unwrap() {
++        if let Some(arr) = frame.data["choices"][0]["delta"]["tool_calls"].as_array() {
++            streamed_calls.extend(arr.iter().cloned());
++        }
++    }
++    let fin = enc.finish(0, Termination::Eos, 12, 0, None).unwrap();
++    assert_eq!(fin[0].data["choices"][0]["finish_reason"], "tool_calls");
++    assert!(
++        streamed_calls.iter().any(|c| c["index"] == 0 && c["function"]["name"] == "search")
++            && streamed_calls.iter().any(|c| c["index"] == 1 && c["function"]["name"] == "fetch"),
++        "expected streamed deltas for both tool calls, got {streamed_calls:?}"
++    );
++    let msg = &enc.response()["choices"][0]["message"];
++    assert_eq!(msg["reasoning_content"], "checking");
++    let calls = msg["tool_calls"].as_array().unwrap();
++    assert_eq!(calls.len(), 2);
++    assert_eq!(calls[0]["function"]["name"], "search");
++    assert_eq!(
++        serde_json::from_str::<Value>(calls[0]["function"]["arguments"].as_str().unwrap()).unwrap(),
++        json!({"query": "rust", "filters": {"lang": ["en", "de"], "limit": 5}})
++    );
++    assert_eq!(calls[1]["function"]["name"], "fetch");
++    assert_eq!(
++        serde_json::from_str::<Value>(calls[1]["function"]["arguments"].as_str().unwrap()).unwrap(),
++        json!({"ids": [10, 20]})
++    );
++}
+diff --git a/ignition/preparation/frontend.py b/ignition/preparation/frontend.py
+index 72d2faa4..7f2b33ca 100644
+--- a/ignition/preparation/frontend.py
++++ b/ignition/preparation/frontend.py
+@@ -22,6 +22,25 @@ class PromptEncoder(IntEnum):
+     PROMPT_RAW_TEXT = 4
+ 
+ 
++class ToolParserKind(IntEnum):
++    """Prepared tool-call parser syntax enum matching ``runtime_core.proto``."""
++
++    QWEN_CODER = 1
++    GLM_ARGUMENT_TAGS = 2
++    DSML = 3
++    XTML = 4
++    MINIMAX_XML = 5
++    GEMMA_CALL = 6
++    ATEM = 7
++    TML_JSON = 8
++    TAGGED_JSON = 9
++    DELIMITED_ARGS_JSON = 10
++    HY_V4_ARGUMENT_TAGS = 11
++
++
++HY_V4_TOOL_OPEN = "<tool_calls:opensource>"
++
++
+ def _resolve_prompt_encoder(prompt_encoder: PromptEncoder | str) -> PromptEncoder:
+     if isinstance(prompt_encoder, PromptEncoder):
+         return prompt_encoder
+diff --git a/ignition/preparation/runtime_core_pb2.py b/ignition/preparation/runtime_core_pb2.py
+index a6f9d05d..1d0964ea 100644
+--- a/ignition/preparation/runtime_core_pb2.py
++++ b/ignition/preparation/runtime_core_pb2.py
+@@ -24,7 +24,7 @@ _sym_db = _symbol_database.Default()
+ 
+ 
+ 
+-DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\x12runtime_core.proto\x12\rflare.runtime\"\x99\x01\n\x0eProtectedIndex\x12\x0f\n\x07version\x18\x01 \x01(\r\x12\x0f\n\x07\x63ore_id\x18\x02 \x01(\x0c\x12\x0e\n\x06signer\x18\x03 \x01(\x0c\x12*\n\x06groups\x18\x04 \x03(\x0b\x32\x1a.flare.runtime.SignedGroup\x12)\n\x05ranks\x18\x05 \x03(\x0b\x32\x1a.flare.runtime.SignedGroup\"<\n\x0bSignedGroup\x12\x0c\n\x04kind\x18\x01 \x01(\r\x12\x0c\n\x04\x62ody\x18\x02 \x01(\x0c\x12\x11\n\tsignature\x18\x03 \x01(\x0c\"\xcc\x01\n\x11PublisherMetadata\x12(\n\x05index\x18\x01 \x01(\x0b\x32\x19.flare.runtime.ModelIndex\x12\x11\n\tnamespace\x18\x02 \x01(\t\x12\x17\n\x0fofficial_source\x18\x03 \x01(\t\x12\x14\n\x0cgroup_hashes\x18\x04 \x03(\x0c\x12\x13\n\x0b\x64\x65velopment\x18\x05 \x01(\x08\x12\r\n\x05ranks\x18\x06 \x01(\r\x12\'\n\x07license\x18\x07 \x01(\x0b\x32\x16.flare.runtime.License\"%\n\x07License\x12\x0c\n\x04name\x18\x01 \x01(\t\x12\x0c\n\x04link\x18\x02 \x01(\t\"F\n\x0fResourceCatalog\x12\x33\n\tresources\x18\x01 \x03(\x0b\x32 .flare.runtime.ProtectedResource\"^\n\x11ProtectedResource\x12\x0e\n\x06offset\x18\x01 \x01(\x04\x12\x14\n\x0cstored_bytes\x18\x02 \x01(\x04\x12\x13\n\x0bplain_bytes\x18\x03 \x01(\x04\x12\x0e\n\x06sha256\x18\x04 \x03(\x0c\"`\n\nStoredData\x12\x0e\n\x06nbytes\x18\x01 \x01(\x04\x12\x0e\n\x06sha256\x18\x02 \x01(\x0c\x12\x0e\n\x06offset\x18\x03 \x01(\x04\x12\"\n\x05parts\x18\x04 \x03(\x0b\x32\x13.flare.runtime.Span\"\xd9\x01\n\x0eRankProtection\x12\x0c\n\x04rank\x18\x01 \x01(\r\x12*\n\x06\x62undle\x18\x02 \x01(\x0b\x32\x1a.flare.runtime.BundleIndex\x12\x33\n\x0b\x65xecutables\x18\x03 \x01(\x0b\x32\x1e.flare.runtime.ResourceCatalog\x12/\n\x07support\x18\x04 \x01(\x0b\x32\x1e.flare.runtime.ResourceCatalog\x12\'\n\x04\x64\x61ta\x18\x05 \x01(\x0b\x32\x19.flare.runtime.StoredData\"\x8c\x04\n\nModelIndex\x12\x0f\n\x07version\x18\x01 \x01(\r\x12)\n\x05ranks\x18\x02 \x03(\x0b\x32\x1a.flare.runtime.BundleIndex\x12.\n\x0bpeer_memory\x18\x03 \x03(\x0b\x32\x19.flare.runtime.PeerMemory\x12$\n\x06\x61ssets\x18\x05 \x03(\x0b\x32\x14.flare.runtime.Asset\x12%\n\x06\x65ngram\x18\x06 \x01(\x0b\x32\x15.flare.runtime.Engram\x12\x43\n\x11sampling_defaults\x18\x07 \x01(\x0b\x32(.flare.runtime.DefaultSamplingParameters\x12\x31\n\x08\x66rontend\x18\x08 \x01(\x0b\x32\x1f.flare.runtime.FrontendSettings\x12\'\n\x07\x63luster\x18\t \x01(\x0b\x32\x16.flare.runtime.Cluster\x12\x30\n\x08\x63ontract\x18\n \x01(\x0b\x32\x1e.flare.runtime.ServingContract\x12\x33\n\x07rebuild\x18\x0b \x01(\x0b\x32\x1e.flare.runtime.RebuildManifestB\x02\x18\x01\x12\x37\n\x0bpreparation\x18\x0c \x01(\x0b\x32\".flare.runtime.PreparationManifestJ\x04\x08\x04\x10\x05\"\xf9\x01\n\x13PreparationManifest\x12\x0f\n\x07version\x18\x01 \x01(\r\x12\x0e\n\x06recipe\x18\x02 \x01(\t\x12\x17\n\x0fsource_identity\x18\x03 \x01(\t\x12\x1d\n\x15\x63heckpoint_repository\x18\x04 \x01(\t\x12\x1b\n\x13\x63heckpoint_revision\x18\x05 \x01(\t\x12\x18\n\x10local_checkpoint\x18\x06 \x01(\x08\x12\x19\n\x11reproduction_args\x18\x07 \x03(\t\x12\x37\n\nparameters\x18\x08 \x03(\x0b\x32#.flare.runtime.PreparationParameter\"\x8c\x01\n\x14PreparationParameter\x12\x0b\n\x03key\x18\x01 \x01(\t\x12\x37\n\x05scope\x18\x02 \x01(\x0e\x32(.flare.runtime.PreparationParameterScope\x12.\n\x05value\x18\x03 \x01(\x0b\x32\x1f.flare.runtime.PreparationValue\"\xc6\x01\n\x10PreparationValue\x12\x14\n\nbool_value\x18\x01 \x01(\x08H\x00\x12\x13\n\tint_value\x18\x02 \x01(\x03H\x00\x12\x14\n\nuint_value\x18\x03 \x01(\x04H\x00\x12\x15\n\x0b\x66loat_value\x18\x04 \x01(\x01H\x00\x12\x16\n\x0cstring_value\x18\x05 \x01(\tH\x00\x12\x39\n\nlist_value\x18\x06 \x01(\x0b\x32#.flare.runtime.PreparationValueListH\x00\x42\x07\n\x05value\"G\n\x14PreparationValueList\x12/\n\x06values\x18\x01 \x03(\x0b\x32\x1f.flare.runtime.PreparationValue\"\xdb\x07\n\x0fRebuildManifest\x12\x0f\n\x07version\x18\x01 \x01(\r\x12\x0e\n\x06recipe\x18\x02 \x01(\t\x12\x17\n\x0fsource_identity\x18\x03 \x01(\t\x12\x1d\n\x15\x63heckpoint_repository\x18\x04 \x01(\t\x12\x1b\n\x13\x63heckpoint_revision\x18\x05 \x01(\t\x12\x17\n\x0ftensor_parallel\x18\x06 \x01(\r\x12\x17\n\x0fmax_concurrency\x18\x07 \x01(\x04\x12\x15\n\rprefill_chunk\x18\x08 \x01(\x04\x12\x19\n\x11image_concurrency\x18\t \x01(\x04\x12\x18\n\x10\x63ontext_parallel\x18\n \x01(\x08\x12\x16\n\x0estream_overlap\x18\x0b \x01(\x08\x12\x15\n\rmixed_prefill\x18\x0c \x01(\x08\x12%\n\x18\x65xpert_scale_compression\x18\r \x01(\tH\x00\x88\x01\x01\x12\x18\n\x10mla_compute_mode\x18\x0e \x01(\t\x12\x11\n\troce_ring\x18\x0f \x01(\x08\x12\x14\n\x0conline_mxfp8\x18\x10 \x01(\x08\x12\x1b\n\x13language_model_only\x18\x11 \x01(\x08\x12\x36\n\x0bspeculation\x18\x12 \x01(\x0b\x32!.flare.runtime.RebuildSpeculation\x12\x19\n\x11\x63ompiled_forwards\x18\x13 \x01(\x08\x12\x15\n\rreserve_bytes\x18\x14 \x01(\x04\x12\x18\n\x10local_checkpoint\x18\x15 \x01(\x08\x12\x12\n\nroce_chain\x18\x16 \x01(\x08\x12\x1e\n\x16shard_hyperconnections\x18\x18 \x01(\x08\x12\x1c\n\x14\x66orce_moe_decode_a16\x18\x1b \x01(\x08\x12\x19\n\x11row_shard_prefill\x18\x1c \x01(\x08\x12\x1a\n\x12online_mxfp8_scope\x18\x1e \x01(\t\x12\x1d\n\x15\x63ontext_parallel_size\x18\x1f \x01(\r\x12\x17\n\x0fprompt_logprobs\x18  \x01(\x08\x12\x17\n\x0f\x61utotune_effort\x18! \x01(\t\x12 \n\x18native_dense_activations\x18\" \x01(\x08\x12\x17\n\x0flock_gpu_clocks\x18# \x01(\x08\x12\x19\n\x11reproduction_args\x18$ \x03(\t:\x02\x18\x01\x42\x1b\n\x19_expert_scale_compressionJ\x04\x08\x17\x10\x18J\x04\x08\x19\x10\x1aJ\x04\x08\x1a\x10\x1bR\x0cjoint_tuningR\x11\x63ollective_tuningR\x16\x63ollective_ladder_json\"\x82\x04\n\x12RebuildSpeculation\x12\x14\n\x0c\x64raft_tokens\x18\x01 \x01(\r\x12\x10\n\x08\x61\x64\x61ptive\x18\x02 \x01(\x08\x12\x17\n\x0fproposal_source\x18\x03 \x01(\t\x12\x16\n\x0ehistory_drafts\x18\x04 \x01(\x08\x12\x16\n\x0etoken_capacity\x18\x05 \x01(\x04\x12\x1b\n\x13packed_verification\x18\x06 \x01(\x08\x12\x1e\n\x16\x64raft_prefix_selection\x18\x07 \x01(\t\x12$\n\x17\x64raft_head_quantization\x18\x08 \x01(\tH\x00\x88\x01\x01\x12%\n\x18markov_head_quantization\x18\t \x01(\tH\x01\x88\x01\x01\x12\x19\n\x0cgraph_budget\x18\n \x01(\x04H\x02\x88\x01\x01\x12$\n\x1cvocabulary_parallel_sampling\x18\x0b \x01(\x08\x12\x0e\n\x06method\x18\x0c \x01(\t\x12\x10\n\x08mtp_only\x18\r \x01(\x08\x12$\n\x17\x64raft_body_quantization\x18\x0e \x01(\tH\x03\x88\x01\x01:\x02\x18\x01\x42\x1a\n\x18_draft_head_quantizationB\x1b\n\x19_markov_head_quantizationB\x0f\n\r_graph_budgetB\x1a\n\x18_draft_body_quantization\"e\n\x0eRebuildWeights\x12\x0f\n\x07version\x18\x01 \x01(\r\x12-\n\x07tensors\x18\x02 \x03(\x0b\x32\x1c.flare.runtime.RebuildTensor\x12\x13\n\x0bunavailable\x18\x03 \x03(\t\"\xa2\x01\n\rRebuildTensor\x12\x0c\n\x04name\x18\x01 \x01(\t\x12\r\n\x05\x64type\x18\x02 \x01(\t\x12\x15\n\relement_bytes\x18\x03 \x01(\r\x12\r\n\x05shape\x18\x04 \x03(\x04\x12\x0e\n\x06stride\x18\x05 \x03(\x04\x12\x13\n\x0blayout_type\x18\x06 \x01(\t\x12)\n\x07storage\x18\x07 \x01(\x0b\x32\x18.flare.runtime.Reference\"\xcb\x06\n\x0fServingContract\x12\x10\n\x08model_id\x18\x01 \x01(\t\x12\x10\n\x08identity\x18\x02 \x01(\t\x12\x34\n\x0emodel_contract\x18\x03 \x01(\x0b\x32\x1c.flare.runtime.ModelContract\x12\x1b\n\x13max_sequence_tokens\x18\x04 \x01(\x04\x12\x1a\n\x12prefill_chunk_size\x18\x05 \x01(\x04\x12\r\n\x05pages\x18\x06 \x01(\x04\x12\x12\n\nstate_rows\x18\x07 \x01(\x04\x12\x11\n\tsnapshots\x18\x08 \x01(\x04\x12\x13\n\x0bpage_tokens\x18\t \x01(\x04\x12\x1a\n\x12speculative_widths\x18\x0b \x03(\x04\x12$\n\x17speculative_fixed_width\x18\x0c \x01(\x04H\x00\x88\x01\x01\x12\x16\n\x0ehistory_drafts\x18\r \x01(\x08\x12#\n\x1bspeculative_proposal_source\x18\x0e \x01(\t\x12\x1b\n\x0emax_new_tokens\x18\x0f \x01(\x04H\x01\x88\x01\x01\x12\x17\n\nmax_active\x18\x10 \x01(\x04H\x02\x88\x01\x01\x12\x14\n\x0cserved_names\x18\x11 \x03(\t\x12\x1a\n\rreserve_bytes\x18\x12 \x01(\x04H\x03\x88\x01\x01\x12\x1b\n\x0equeue_capacity\x18\x13 \x01(\x04H\x04\x88\x01\x01\x12\x1d\n\x10\x66rontend_workers\x18\x14 \x01(\x04H\x05\x88\x01\x01\x12\x1b\n\x0emax_body_bytes\x18\x15 \x01(\x04H\x06\x88\x01\x01\x12\x14\n\x0c\x63ontext_hint\x18\x16 \x01(\t\x12\x15\n\rcapacity_hint\x18\x17 \x01(\t\x12\"\n\x1aspeculative_token_capacity\x18\x18 \x01(\x04\x12 \n\x13\x64\x65\x63ode_weight_bytes\x18\x19 \x01(\x04H\x07\x88\x01\x01\x42\x1a\n\x18_speculative_fixed_widthB\x11\n\x0f_max_new_tokensB\r\n\x0b_max_activeB\x10\n\x0e_reserve_bytesB\x11\n\x0f_queue_capacityB\x13\n\x11_frontend_workersB\x11\n\x0f_max_body_bytesB\x16\n\x14_decode_weight_bytesJ\x04\x08\n\x10\x0b\"\xb4\x03\n\rModelContract\x12\x0f\n\x07version\x18\x01 \x01(\r\x12\x12\n\nvocabulary\x18\x02 \x01(\x04\x12\x18\n\x10input_vocabulary\x18\x03 \x01(\x04\x12-\n\x06vision\x18\x04 \x01(\x0b\x32\x1d.flare.runtime.VisionCapacity\x12+\n\x05\x63\x61\x63he\x18\x05 \x01(\x0b\x32\x1c.flare.runtime.CacheContract\x12,\n\x06graphs\x18\x06 \x03(\x0b\x32\x1c.flare.runtime.GraphContract\x12\x31\n\x08\x66rontend\x18\x07 \x01(\x0b\x32\x1f.flare.runtime.FrontendContract\x12\x35\n\x0f\x63ore_parameters\x18\x08 \x03(\x0b\x32\x1c.flare.runtime.CoreParameter\x12\x38\n\x10iteration_bounds\x18\t \x01(\x0b\x32\x1e.flare.runtime.IterationBounds\x12\x36\n\x0b\x61udio_input\x18\n \x01(\x0b\x32!.flare.runtime.AudioInputCapacity\"\x82\x01\n\x12\x41udioInputCapacity\x12\x15\n\rfeature_slots\x18\x01 \x01(\x04\x12\x13\n\x0bsample_rate\x18\x02 \x01(\r\x12\x10\n\x08\x63hannels\x18\x03 \x01(\r\x12\x13\n\x0bmax_samples\x18\x04 \x01(\x04\x12\x19\n\x11supports_ref_text\x18\x05 \x01(\x08\"N\n\x0fIterationBounds\x12\x15\n\rdefault_steps\x18\x01 \x01(\r\x12\x11\n\tmin_steps\x18\x02 \x01(\r\x12\x11\n\tmax_steps\x18\x03 \x01(\r\"}\n\rCoreParameter\x12\x0c\n\x04name\x18\x01 \x01(\t\x12\x1a\n\rdefault_value\x18\x02 \x01(\x02H\x00\x88\x01\x01\x12\x30\n\x05range\x18\x03 \x01(\x0b\x32!.flare.runtime.CoreParameterRangeB\x10\n\x0e_default_value\"H\n\x12\x43oreParameterRange\x12\x10\n\x03min\x18\x01 \x01(\x02H\x00\x88\x01\x01\x12\x10\n\x03max\x18\x02 \x01(\x02H\x01\x88\x01\x01\x42\x06\n\x04_minB\x06\n\x04_max\"\xa8\x01\n\x0eVisionCapacity\x12\x15\n\rfeature_slots\x18\x05 \x01(\x04\x12\x1c\n\x14\x66\x65\x61tures_per_request\x18\x01 \x01(\x04\x12\x12\n\nmax_images\x18\x02 \x01(\x04\x12\x1b\n\x13patches_per_feature\x18\x03 \x01(\x04\x12\x18\n\x10patch_capacities\x18\x04 \x03(\x04\x12\x16\n\x0epatch_features\x18\x06 \x01(\x04\"\xb8\x01\n\rCacheContract\x12\x13\n\x0bpage_tokens\x18\x01 \x01(\x04\x12-\n\x07regions\x18\x02 \x03(\x0b\x32\x1c.flare.runtime.HistoryRegion\x12\x31\n\x0bpage_tables\x18\x03 \x03(\x0b\x32\x1c.flare.runtime.PageTableView\x12\x30\n\x0c\x63odec_layout\x18\x04 \x01(\x0b\x32\x1a.flare.runtime.CodecLayout\"r\n\x0b\x43odecLayout\x12\x10\n\x08revision\x18\x01 \x01(\r\x12)\n\x06\x66ields\x18\x02 \x03(\x0b\x32\x19.flare.runtime.CodecField\x12\x17\n\ngpu_module\x18\x03 \x01(\tH\x00\x88\x01\x01\x42\r\n\x0b_gpu_module\"N\n\nCodecField\x12\x0e\n\x06\x62uffer\x18\x01 \x01(\t\x12\x0e\n\x06offset\x18\x02 \x01(\x04\x12\x0e\n\x06length\x18\x03 \x01(\x04\x12\x10\n\x08\x65ncoding\x18\x04 \x01(\r\"\xaa\x01\n\rHistoryRegion\x12(\n\x04kind\x18\x01 \x01(\x0e\x32\x1a.flare.runtime.HistoryKind\x12)\n\x07storage\x18\x02 \x01(\x0b\x32\x18.flare.runtime.StateView\x12\x19\n\x11tokens_per_record\x18\x03 \x01(\x04\x12\x15\n\rwindow_tokens\x18\x04 \x01(\x04\x12\x12\n\nreplicated\x18\x05 \x01(\x08\"4\n\rPageTableView\x12\x0e\n\x06\x62uffer\x18\x01 \x01(\t\x12\x13\n\x0bpage_offset\x18\x02 \x01(\x04\"\xc4\x01\n\x0cValueBinding\x12\x0e\n\x06\x62uffer\x18\x01 \x01(\t\x12*\n\x06source\x18\x02 \x01(\x0e\x32\x1a.flare.runtime.ValueSource\x12.\n\x08indexing\x18\x03 \x01(\x0e\x32\x1c.flare.runtime.InputIndexing\x12\x14\n\x0cvalue_offset\x18\x04 \x01(\x12\x12\x0f\n\x07padding\x18\x05 \x01(\x12\x12\x0e\n\x06tensor\x18\x06 \x01(\t\x12\x11\n\tparameter\x18\x07 \x01(\t\"K\n\tStateView\x12\x0e\n\x06\x62uffer\x18\x01 \x01(\t\x12\x0e\n\x06offset\x18\x02 \x01(\x04\x12\x0e\n\x06stride\x18\x03 \x01(\x04\x12\x0e\n\x06nbytes\x18\x04 \x01(\x04\"e\n\x0bStateAccess\x12&\n\x04view\x18\x01 \x01(\x0b\x32\x18.flare.runtime.StateView\x12.\n\x06\x61\x63\x63\x65ss\x18\x02 \x01(\x0e\x32\x1e.flare.runtime.StateAccessKind\"O\n\x10\x43ompletionCursor\x12\'\n\x05state\x18\x01 \x01(\x0b\x32\x18.flare.runtime.StateView\x12\x12\n\nlag_tokens\x18\x02 \x01(\x04\"r\n\rOutputBinding\x12\x0e\n\x06\x62uffer\x18\x01 \x01(\t\x12\'\n\x04kind\x18\x02 \x01(\x0e\x32\x19.flare.runtime.OutputKind\x12\x0f\n\x07rate_hz\x18\x03 \x01(\r\x12\x17\n\x0f\x64\x65\x66\x61ult_variant\x18\x04 \x01(\x08\"4\n\x0cTunedBinding\x12\x0e\n\x06\x62uffer\x18\x01 \x01(\t\x12\x14\n\x0ctuning_graph\x18\x02 \x01(\t\"\xa9\x03\n\rGraphContract\x12\r\n\x05graph\x18\x01 \x01(\t\x12+\n\x06inputs\x18\x02 \x03(\x0b\x32\x1b.flare.runtime.ValueBinding\x12)\n\x05state\x18\x03 \x03(\x0b\x32\x1a.flare.runtime.StateAccess\x12\x1e\n\x16state_rows_per_request\x18\x04 \x01(\x04\x12\x35\n\x0c\x64raft_cursor\x18\x05 \x01(\x0b\x32\x1f.flare.runtime.CompletionCursor\x12\x18\n\x10\x65mbedding_tables\x18\x06 \x03(\r\x12/\n\rpending_token\x18\x07 \x01(\x0b\x32\x18.flare.runtime.StateView\x12+\n\x04kind\x18\x08 \x01(\x0e\x32\x1d.flare.runtime.GraphOperation\x12\x33\n\x0etuned_bindings\x18\t \x03(\x0b\x32\x1b.flare.runtime.TunedBinding\x12-\n\x07outputs\x18\n \x03(\x0b\x32\x1c.flare.runtime.OutputBinding\"\xb5\x01\n\nToolParser\x12+\n\x04kind\x18\x01 \x01(\x0e\x32\x1d.flare.runtime.ToolParserKind\x12\x19\n\x11wrapping_newlines\x18\x02 \x01(\r\x12\x15\n\rtag_separator\x18\x03 \x01(\t\x12\x0c\n\x04open\x18\x04 \x01(\t\x12\r\n\x05\x63lose\x18\x05 \x01(\t\x12\x13\n\x0b\x61rgs_marker\x18\x06 \x01(\t\x12\x16\n\x0e\x63\x61ll_id_marker\x18\x07 \x01(\t\"\x95\x01\n\x0fReasoningParser\x12\x30\n\x04kind\x18\x01 \x01(\x0e\x32\".flare.runtime.ReasoningParserKind\x12\x0c\n\x04open\x18\x02 \x01(\t\x12\r\n\x05\x63lose\x18\x03 \x01(\t\x12\x19\n\x11wrapping_newlines\x18\x04 \x01(\r\x12\x18\n\x10terminal_markers\x18\x05 \x03(\t\"\xca\x01\n\x0ePrefixBoundary\x12\r\n\x05roles\x18\x01 \x03(\t\x12\x18\n\x0b\x61ppend_role\x18\x02 \x01(\tH\x00\x88\x01\x01\x12\x1e\n\x16\x63ontinue_final_message\x18\x03 \x01(\x08\x12\x18\n\x10minimum_messages\x18\x04 \x01(\x04\x12\x16\n\x0erequired_start\x18\x05 \x01(\t\x12\x14\n\x0crequired_end\x18\x06 \x01(\t\x12\x17\n\x0frequired_marker\x18\x07 \x01(\tB\x0e\n\x0c_append_role\"y\n\tImageSpan\x12\x13\n\x0bstart_token\x18\x01 \x01(\r\x12\x11\n\tend_token\x18\x02 \x01(\r\x12\x12\n\nmax_tokens\x18\x03 \x01(\x04\x12\x17\n\x0finterior_tokens\x18\x04 \x03(\r\x12\x17\n\x0funscoped_tokens\x18\x05 \x03(\r\"\x8b\x01\n\x10ImageTokenLayout\x12\x15\n\rfeature_token\x18\x01 \x01(\r\x12&\n\x04span\x18\x02 \x01(\x0b\x32\x18.flare.runtime.ImageSpan\x12 \n\x13video_feature_token\x18\x03 \x01(\rH\x00\x88\x01\x01\x42\x16\n\x14_video_feature_token\"\xd6\x04\n\x10\x46rontendContract\x12(\n\x05tools\x18\x01 \x01(\x0b\x32\x19.flare.runtime.ToolParser\x12\x31\n\treasoning\x18\x02 \x01(\x0b\x32\x1e.flare.runtime.ReasoningParser\x12\x43\n\x11image_preparation\x18\x03 \x01(\x0e\x32#.flare.runtime.ImagePreparationKindH\x00\x88\x01\x01\x12\x39\n\x0cimage_layout\x18\x04 \x01(\x0e\x32\x1e.flare.runtime.ImageLayoutKindH\x01\x88\x01\x01\x12\x17\n\x0frejected_tokens\x18\x05 \x03(\r\x12\x1b\n\x13position_dimensions\x18\x06 \x01(\r\x12\x18\n\x10\x61ssistant_marker\x18\x07 \x01(\t\x12\x1b\n\x13message_end_markers\x18\x08 \x03(\t\x12\x36\n\x0fprefix_boundary\x18\t \x01(\x0b\x32\x1d.flare.runtime.PrefixBoundary\x12\x35\n\x0cimage_tokens\x18\n \x01(\x0b\x32\x1f.flare.runtime.ImageTokenLayout\x12-\n\x06speech\x18\x0b \x01(\x0b\x32\x1d.flare.runtime.SpeechFrontend\x12\x33\n\x10reasoning_effort\x18\x0c \x01(\x0b\x32\x19.flare.runtime.EnumValuesB\x14\n\x12_image_preparationB\x0f\n\r_image_layout\"3\n\nEnumValues\x12\x0e\n\x06values\x18\x01 \x03(\t\x12\x15\n\rdefault_value\x18\x02 \x01(\t\"\xab\x01\n\x0eSpeechFrontend\x12\x11\n\tlanguages\x18\x01 \x03(\t\x12\x18\n\x10\x64\x65\x66\x61ult_language\x18\x02 \x01(\t\x12\x1d\n\x15supports_instructions\x18\x03 \x01(\x08\x12*\n\"default_max_tokens_per_input_token\x18\x04 \x01(\r\x12!\n\x19\x64\x65\x66\x61ult_max_tokens_offset\x18\x05 \x01(\r\"1\n\x07\x43luster\x12\r\n\x05world\x18\x01 \x01(\r\x12\x11\n\texport_id\x18\x03 \x01(\tJ\x04\x08\x02\x10\x03\"\x8c\x03\n\x19\x44\x65\x66\x61ultSamplingParameters\x12\x11\n\x04seed\x18\x01 \x01(\x04H\x00\x88\x01\x01\x12\x18\n\x0btemperature\x18\x02 \x01(\x02H\x01\x88\x01\x01\x12\x12\n\x05top_k\x18\x03 \x01(\x05H\x02\x88\x01\x01\x12\x12\n\x05top_p\x18\x04 \x01(\x02H\x03\x88\x01\x01\x12\x12\n\x05min_p\x18\x05 \x01(\x02H\x04\x88\x01\x01\x12\x1f\n\x12repetition_penalty\x18\x06 \x01(\x02H\x05\x88\x01\x01\x12\x1d\n\x10presence_penalty\x18\x07 \x01(\x02H\x06\x88\x01\x01\x12\x1e\n\x11\x66requency_penalty\x18\x08 \x01(\x02H\x07\x88\x01\x01\x12-\n\x06ranges\x18\t \x01(\x0b\x32\x1d.flare.runtime.SamplingRangesB\x07\n\x05_seedB\x0e\n\x0c_temperatureB\x08\n\x06_top_kB\x08\n\x06_top_pB\x08\n\x06_min_pB\x15\n\x13_repetition_penaltyB\x13\n\x11_presence_penaltyB\x14\n\x12_frequency_penalty\"H\n\x12SamplingFloatRange\x12\x10\n\x03min\x18\x01 \x01(\x02H\x00\x88\x01\x01\x12\x10\n\x03max\x18\x02 \x01(\x02H\x01\x88\x01\x01\x42\x06\n\x04_minB\x06\n\x04_max\"F\n\x10SamplingIntRange\x12\x10\n\x03min\x18\x01 \x01(\x05H\x00\x88\x01\x01\x12\x10\n\x03max\x18\x02 \x01(\x05H\x01\x88\x01\x01\x42\x06\n\x04_minB\x06\n\x04_max\"\x96\x03\n\x0eSamplingRanges\x12\x36\n\x0btemperature\x18\x01 \x01(\x0b\x32!.flare.runtime.SamplingFloatRange\x12.\n\x05top_k\x18\x02 \x01(\x0b\x32\x1f.flare.runtime.SamplingIntRange\x12\x30\n\x05top_p\x18\x03 \x01(\x0b\x32!.flare.runtime.SamplingFloatRange\x12\x30\n\x05min_p\x18\x04 \x01(\x0b\x32!.flare.runtime.SamplingFloatRange\x12=\n\x12repetition_penalty\x18\x05 \x01(\x0b\x32!.flare.runtime.SamplingFloatRange\x12;\n\x10presence_penalty\x18\x06 \x01(\x0b\x32!.flare.runtime.SamplingFloatRange\x12<\n\x11\x66requency_penalty\x18\x07 \x01(\x0b\x32!.flare.runtime.SamplingFloatRange\"\xf7\x02\n\x10\x46rontendSettings\x12\x33\n\ttokenizer\x18\x01 \x01(\x0b\x32 .flare.runtime.TokenizerSettings\x12+\n\x05image\x18\x02 \x01(\x0b\x32\x1c.flare.runtime.ImageSettings\x12\x15\n\reos_token_ids\x18\x03 \x03(\r\x12:\n\x11template_encoding\x18\x04 \x01(\x0e\x32\x1f.flare.runtime.TemplateEncoding\x12\x34\n\x0eprompt_encoder\x18\x05 \x01(\x0e\x32\x1c.flare.runtime.PromptEncoder\x12\'\n\x1aimage_placeholder_token_id\x18\x06 \x01(\rH\x00\x88\x01\x01\x12\x30\n\x05video\x18\x07 \x01(\x0b\x32!.flare.runtime.VideoInputSettingsB\x1d\n\x1b_image_placeholder_token_id\"\xd6\x01\n\x12VideoInputSettings\x12\x1b\n\x13temporal_patch_size\x18\x01 \x01(\r\x12\x14\n\x0c\x63hunk_frames\x18\x02 \x01(\r\x12\x0b\n\x03\x66ps\x18\x03 \x01(\x02\x12\x12\n\nmin_frames\x18\x04 \x01(\r\x12\x12\n\nmax_frames\x18\x05 \x01(\r\x12\x12\n\nmin_pixels\x18\x06 \x01(\x04\x12\x12\n\nmax_pixels\x18\x07 \x01(\x04\x12\x30\n\x07\x66raming\x18\x08 \x01(\x0e\x32\x1f.flare.runtime.VideoFramingKind\"\xdc\x02\n\x11TokenizerSettings\x12\x16\n\tbos_token\x18\x01 \x01(\tH\x00\x88\x01\x01\x12\x16\n\teos_token\x18\x02 \x01(\tH\x01\x88\x01\x01\x12\x16\n\tunk_token\x18\x03 \x01(\tH\x02\x88\x01\x01\x12\x16\n\tsep_token\x18\x04 \x01(\tH\x03\x88\x01\x01\x12\x16\n\tpad_token\x18\x05 \x01(\tH\x04\x88\x01\x01\x12\x16\n\tcls_token\x18\x06 \x01(\tH\x05\x88\x01\x01\x12\x17\n\nmask_token\x18\x07 \x01(\tH\x06\x88\x01\x01\x12;\n\x19\x61\x64\x64itional_special_tokens\x18\x08 \x01(\x0b\x32\x18.flare.runtime.TokenListB\x0c\n\n_bos_tokenB\x0c\n\n_eos_tokenB\x0c\n\n_unk_tokenB\x0c\n\n_sep_tokenB\x0c\n\n_pad_tokenB\x0c\n\n_cls_tokenB\r\n\x0b_mask_token\"\x1b\n\tTokenList\x12\x0e\n\x06values\x18\x01 \x03(\t\"\x8a\x05\n\rImageSettings\x12\x30\n\x04qwen\x18\x01 \x01(\x0b\x32 .flare.runtime.QwenImageSettingsH\x00\x12\x30\n\x04mimo\x18\x02 \x01(\x0b\x32 .flare.runtime.MimoImageSettingsH\x00\x12)\n\tdeepseek4\x18\x03 \x01(\x0b\x32\x14.flare.runtime.EmptyH\x00\x12\'\n\x07moonvit\x18\x04 \x01(\x0b\x32\x14.flare.runtime.EmptyH\x00\x12$\n\x04step\x18\x05 \x01(\x0b\x32\x14.flare.runtime.EmptyH\x00\x12%\n\x05radio\x18\x06 \x01(\x0b\x32\x14.flare.runtime.EmptyH\x00\x12J\n\x12\x64\x65\x65pseek_row_major\x18\x07 \x01(\x0b\x32,.flare.runtime.DeepseekRowMajorImageSettingsH\x00\x12#\n\x03glm\x18\x08 \x01(\x0b\x32\x14.flare.runtime.EmptyH\x00\x12=\n\x0bpatch_merge\x18\t \x01(\x0b\x32&.flare.runtime.PatchMergeImageSettingsH\x00\x12+\n\x0bpadded_grid\x18\n \x01(\x0b\x32\x14.flare.runtime.EmptyH\x00\x12=\n\x0b\x61rea_budget\x18\x0b \x01(\x0b\x32&.flare.runtime.AreaBudgetImageSettingsH\x00\x12M\n\x14max_side_patch_merge\x18\x0c \x01(\x0b\x32-.flare.runtime.MaxSidePatchMergeImageSettingsH\x00\x42\t\n\x07profile\"\xd8\x01\n\x1eMaxSidePatchMergeImageSettings\x12\x12\n\npatch_size\x18\x01 \x01(\r\x12\x1a\n\x12spatial_merge_size\x18\x02 \x01(\r\x12\x16\n\x0emax_image_size\x18\x03 \x01(\r\x12\x12\n\nimage_mean\x18\x04 \x03(\x02\x12\x11\n\timage_std\x18\x05 \x03(\x02\x12\x13\n\x0bimage_token\x18\x06 \x01(\t\x12\x19\n\x11image_break_token\x18\x07 \x01(\t\x12\x17\n\x0fimage_end_token\x18\x08 \x01(\t\"\xb9\x01\n\x17PatchMergeImageSettings\x12\x12\n\npatch_size\x18\x01 \x01(\r\x12\x12\n\nmin_pixels\x18\x02 \x01(\x04\x12\x12\n\nmax_pixels\x18\x03 \x01(\x04\x12\x12\n\nimage_mean\x18\x04 \x03(\x02\x12\x11\n\timage_std\x18\x05 \x03(\x02\x12\x13\n\x0bimage_token\x18\x06 \x01(\t\x12\x13\n\x0bstart_token\x18\x07 \x01(\t\x12\x11\n\tend_token\x18\x08 \x01(\t\"c\n\x17\x41reaBudgetImageSettings\x12\x12\n\npatch_size\x18\x01 \x01(\r\x12\x1b\n\x13pooling_kernel_size\x18\x02 \x01(\r\x12\x17\n\x0fmax_soft_tokens\x18\x03 \x01(\r\"\x87\x01\n\x1d\x44\x65\x65pseekRowMajorImageSettings\x12\x12\n\nmin_pixels\x18\x01 \x01(\x04\x12\x12\n\nmax_tokens\x18\x02 \x01(\x04\x12#\n\x16max_width_height_ratio\x18\x03 \x01(\x04H\x00\x88\x01\x01\x42\x19\n\x17_max_width_height_ratio\"\x82\x01\n\x11QwenImageSettings\x12\x12\n\nmin_pixels\x18\x01 \x01(\x04\x12\x12\n\nmax_pixels\x18\x02 \x01(\x04\x12\x15\n\rposition_side\x18\x03 \x01(\r\x12\x16\n\x0eimage_token_id\x18\x04 \x01(\r\x12\x16\n\x0evideo_token_id\x18\x05 \x01(\r\"b\n\x11MimoImageSettings\x12\x12\n\nmin_pixels\x18\x01 \x01(\x04\x12\x12\n\nmax_pixels\x18\x02 \x01(\x04\x12\x12\n\nimage_mean\x18\x03 \x03(\x02\x12\x11\n\timage_std\x18\x04 \x03(\x02\"|\n\x06\x45ngram\x12\x11\n\ttoken_map\x18\x01 \x03(\r\x12\x14\n\x0cpad_token_id\x18\x02 \x01(\r\x12\x1d\n\x15\x63ompressed_vocabulary\x18\x03 \x01(\r\x12*\n\x06tables\x18\x04 \x03(\x0b\x32\x1a.flare.runtime.EngramTable\"\xb8\x04\n\x0b\x45ngramTable\x12\r\n\x05layer\x18\x01 \x01(\r\x12\x0c\n\x04rows\x18\x02 \x01(\x04\x12\x17\n\x0f\x65mbedding_width\x18\x03 \x01(\r\x12\x13\n\x0bscale_block\x18\x04 \x01(\r\x12$\n\x07weights\x18\x05 \x01(\x0b\x32\x13.flare.runtime.Span\x12#\n\x06scales\x18\x06 \x01(\x0b\x32\x13.flare.runtime.Span\x12\'\n\x04hash\x18\x07 \x01(\x0b\x32\x19.flare.runtime.EngramHash\x12\x15\n\rweight_buffer\x18\x08 \x01(\t\x12\x14\n\x0cscale_buffer\x18\t \x01(\t\x12\x13\n\x0bhash_buffer\x18\n \x01(\t\x12\x13\n\x0bready_event\x18\x0b \x01(\t\x12\x35\n\x08\x65ncoding\x18\x0c \x01(\x0e\x32#.flare.runtime.EngramTable.Encoding\x12\x16\n\x0erequest_buffer\x18\r \x01(\t\x12\x14\n\x0cglobal_scale\x18\x0e \x01(\x02\x12/\n\x06shards\x18\x0f \x03(\x0b\x32\x1f.flare.runtime.EngramTableShard\x12\x17\n\x0fprefetch_buffer\x18\x10 \x01(\t\"d\n\x08\x45ncoding\x12\x0f\n\x0bUNSPECIFIED\x10\x00\x12\x11\n\rFP8_E4M3_E8M0\x10\x01\x12\x15\n\x11NVFP4_E4M3_GLOBAL\x10\x02\x12\x08\n\x04\x42\x46\x31\x36\x10\x03\x12\x13\n\x0f\x46P8_E4M3_GLOBAL\x10\x04\"\x8c\x01\n\x10\x45ngramTableShard\x12\x0c\n\x04rank\x18\x01 \x01(\r\x12\x11\n\tfirst_row\x18\x02 \x01(\x04\x12\x0c\n\x04rows\x18\x03 \x01(\x04\x12$\n\x07weights\x18\x04 \x01(\x0b\x32\x13.flare.runtime.Span\x12#\n\x06scales\x18\x05 \x01(\x0b\x32\x13.flare.runtime.Span\"\xd1\x01\n\nEngramHash\x12\x30\n\x06method\x18\x01 \x01(\x0e\x32 .flare.runtime.EngramHash.Method\x12\x0e\n\x06orders\x18\x02 \x03(\r\x12\x13\n\x0bmultipliers\x18\x03 \x03(\x04\x12\x0e\n\x06primes\x18\x04 \x03(\x04\x12\x0f\n\x07offsets\x18\x05 \x03(\x04\"K\n\x06Method\x12\x0f\n\x0bUNSPECIFIED\x10\x00\x12\x0e\n\nXOR_MODULO\x10\x01\x12\x12\n\x0e\x45OS_XOR_MODULO\x10\x02\x12\x0c\n\x08IDENTITY\x10\x03\"K\n\x05\x41sset\x12\x0c\n\x04name\x18\x01 \x01(\t\x12$\n\x07payload\x18\x02 \x01(\x0b\x32\x13.flare.runtime.Span\x12\x0e\n\x06sha256\x18\x03 \x01(\t\"\xd3\x04\n\x0b\x42undleIndex\x12\x14\n\x0c\x61rchitecture\x18\x01 \x03(\x05\x12.\n\x0b\x61llocations\x18\x02 \x03(\x0b\x32\x19.flare.runtime.Allocation\x12&\n\x07modules\x18\x03 \x03(\x0b\x32\x15.flare.runtime.Module\x12*\n\tfunctions\x18\x04 \x03(\x0b\x32\x17.flare.runtime.Function\x12)\n\x06graphs\x18\x05 \x03(\x0b\x32\x19.flare.runtime.GraphIndex\x12\x30\n\x0creservations\x18\x06 \x03(\x0b\x32\x1a.flare.runtime.Reservation\x12+\n\texecution\x18\x07 \x01(\x0b\x32\x18.flare.runtime.Execution\x12\'\n\x07\x63ontext\x18\x08 \x01(\x0b\x32\x16.flare.runtime.Context\x12<\n\tresources\x18\t \x03(\x0b\x32).flare.runtime.BundleIndex.ResourcesEntry\x12\x0e\n\x06\x65vents\x18\n \x03(\t\x12*\n\x04roce\x18\x0b \x01(\x0b\x32\x1c.flare.runtime.RoceTransport\x12\x36\n\x0frebuild_weights\x18\x0c \x01(\x0b\x32\x1d.flare.runtime.RebuildWeights\x1a\x45\n\x0eResourcesEntry\x12\x0b\n\x03key\x18\x01 \x01(\t\x12\"\n\x05value\x18\x02 \x01(\x0b\x32\x13.flare.runtime.Span:\x02\x38\x01\"\xf8\x01\n\rRoceTransport\x12\x11\n\tproxy_abi\x18\x01 \x01(\r\x12\r\n\x05world\x18\x02 \x01(\r\x12\x0c\n\x04rank\x18\x03 \x01(\r\x12\x16\n\x0eregion_address\x18\x04 \x01(\x04\x12\x14\n\x0cregion_bytes\x18\x05 \x01(\x04\x12\x18\n\x10\x63ounters_address\x18\x06 \x01(\x04\x12\x16\n\x0e\x63ounters_bytes\x18\x07 \x01(\x04\x12\x12\n\nslot_bytes\x18\x08 \x01(\x04\x12\x12\n\npipe_bytes\x18\t \x01(\x04\x12\x13\n\x0b\x63trl_offset\x18\n \x01(\x04\x12\x14\n\x0cvarlen_bytes\x18\x10 \x01(\x04J\x04\x08\x0b\x10\x10\"\xa9\x01\n\nGraphIndex\x12\x0c\n\x04name\x18\x01 \x01(\t\x12\r\n\x05\x66lags\x18\x02 \x01(\x04\x12\x10\n\x08resource\x18\x03 \x01(\t\x12\x12\n\nnode_count\x18\x04 \x01(\x04\x12\x12\n\nedge_count\x18\x05 \x01(\x04\x12\x11\n\tfunctions\x18\x06 \x03(\x04\x12\x17\n\x0fmin_compute_sms\x18\x07 \x01(\r\x12\x18\n\x10max_cluster_size\x18\x08 \x01(\r\"M\n\nPeerMemory\x12\r\n\x05owner\x18\x01 \x01(\r\x12\x0f\n\x07\x61\x64\x64ress\x18\x02 \x01(\x04\x12\x0e\n\x06nbytes\x18\x03 \x01(\x04\x12\x0f\n\x07readers\x18\x04 \x03(\r\"M\n\x07\x43ontext\x12\r\n\x05\x66lags\x18\x01 \x01(\r\x12\r\n\x05\x63\x61\x63he\x18\x02 \x01(\x05\x12$\n\x06limits\x18\x03 \x03(\x0b\x32\x14.flare.runtime.Limit\"\"\n\x05Limit\x12\n\n\x02id\x18\x01 \x01(\x04\x12\r\n\x05value\x18\x02 \x01(\x04\".\n\x0bReservation\x12\x0f\n\x07\x61\x64\x64ress\x18\x01 \x01(\x04\x12\x0e\n\x06nbytes\x18\x02 \x01(\x04\"8\n\x04Span\x12\x0e\n\x06offset\x18\x01 \x01(\x04\x12\x0e\n\x06nbytes\x18\x02 \x01(\x04\x12\x10\n\x08\x66ilename\x18\x03 \x01(\t\"\xa2\x02\n\nAllocation\x12\x0c\n\x04name\x18\x01 \x01(\t\x12\x0e\n\x06nbytes\x18\x02 \x01(\x04\x12\x11\n\talignment\x18\x03 \x01(\x04\x12\x11\n\x04\x66ile\x18\x04 \x01(\tH\x00\x88\x01\x01\x12\'\n\ndata_spans\x18\x05 \x03(\x0b\x32\x13.flare.runtime.Span\x12.\n\x0brelocations\x18\x06 \x03(\x0b\x32\x19.flare.runtime.Relocation\x12\x14\n\x07\x61\x64\x64ress\x18\x07 \x01(\x04H\x01\x88\x01\x01\x12%\n\x06memory\x18\x08 \x01(\x0e\x32\x15.flare.runtime.Memory\x12%\n\x06sizing\x18\t \x01(\x0b\x32\x15.flare.runtime.SizingB\x07\n\x05_fileB\n\n\x08_address\"\x80\x01\n\x06Sizing\x12)\n\x08\x63\x61pacity\x18\x01 \x01(\x0e\x32\x17.flare.runtime.Capacity\x12\x12\n\nunit_bytes\x18\x02 \x01(\x04\x12\x0f\n\x07maximum\x18\x03 \x01(\x04\x12\x0f\n\x07minimum\x18\x04 \x01(\x04\x12\x15\n\rpin_in_device\x18\x05 \x01(\x08\"L\n\x06Module\x12\x0c\n\x04name\x18\x01 \x01(\t\x12\x0c\n\x04\x66ile\x18\x02 \x01(\t\x12&\n\x07globals\x18\x03 \x03(\x0b\x32\x15.flare.runtime.Global\"f\n\x06Global\x12\x0e\n\x06symbol\x18\x01 \x01(\t\x12\x0c\n\x04\x66ile\x18\x02 \x01(\t\x12\x0e\n\x06nbytes\x18\x03 \x01(\x04\x12.\n\x0brelocations\x18\x04 \x03(\x0b\x32\x19.flare.runtime.Relocation\"y\n\x08\x46unction\x12\x0e\n\x06module\x18\x01 \x01(\t\x12\x0e\n\x06symbol\x18\x02 \x01(\t\x12\x17\n\x0fparameter_sizes\x18\x03 \x03(\x04\x12\x34\n\nattributes\x18\x04 \x03(\x0b\x32 .flare.runtime.FunctionAttribute\".\n\x11\x46unctionAttribute\x12\n\n\x02id\x18\x01 \x01(\x05\x12\r\n\x05value\x18\x02 \x01(\x05\"/\n\tReference\x12\x12\n\nallocation\x18\x01 \x01(\t\x12\x0e\n\x06offset\x18\x02 \x01(\x04\"s\n\nRelocation\x12\x0e\n\x06offset\x18\x01 \x01(\x04\x12(\n\x06target\x18\x02 \x01(\x0b\x32\x18.flare.runtime.Reference\x12+\n\x04kind\x18\x03 \x01(\x0e\x32\x1d.flare.runtime.RelocationKind\"D\n\x04\x42lob\x12\x0c\n\x04\x64\x61ta\x18\x01 \x01(\x0c\x12.\n\x0brelocations\x18\x02 \x03(\x0b\x32\x19.flare.runtime.Relocation\";\n\tAttribute\x12\n\n\x02id\x18\x01 \x01(\x05\x12\"\n\x05value\x18\x02 \x01(\x0b\x32\x13.flare.runtime.Blob\"\xe4\x01\n\x06Kernel\x12\x10\n\x08\x66unction\x18\x01 \x01(\x04\x12\x0c\n\x04grid\x18\x02 \x03(\r\x12\r\n\x05\x62lock\x18\x03 \x03(\r\x12\x0e\n\x06shared\x18\x04 \x01(\r\x12&\n\targuments\x18\x05 \x03(\x0b\x32\x13.flare.runtime.Blob\x12,\n\nattributes\x18\x06 \x03(\x0b\x32\x18.flare.runtime.Attribute\x12\x45\n\x17\x63ooperative_grid_policy\x18\x07 \x01(\x0e\x32$.flare.runtime.CooperativeGridPolicy\"\x8a\x01\n\x06Memset\x12-\n\x0b\x64\x65stination\x18\x01 \x01(\x0b\x32\x18.flare.runtime.Reference\x12\r\n\x05pitch\x18\x02 \x01(\x04\x12\r\n\x05value\x18\x03 \x01(\r\x12\x14\n\x0c\x65lement_size\x18\x04 \x01(\r\x12\r\n\x05width\x18\x05 \x01(\x04\x12\x0e\n\x06height\x18\x06 \x01(\x04\"o\n\x04\x43opy\x12(\n\x06source\x18\x01 \x01(\x0b\x32\x18.flare.runtime.Reference\x12-\n\x0b\x64\x65stination\x18\x02 \x01(\x0b\x32\x18.flare.runtime.Reference\x12\x0e\n\x06nbytes\x18\x03 \x01(\x04\"\x07\n\x05\x45mpty\"\x1a\n\tEventWait\x12\r\n\x05\x65vent\x18\x01 \x01(\t\"m\n\x0f\x42\x61tchMemOpEntry\x12\x11\n\toperation\x18\x01 \x01(\r\x12)\n\x07\x61\x64\x64ress\x18\x02 \x01(\x0b\x32\x18.flare.runtime.Reference\x12\r\n\x05value\x18\x03 \x01(\x04\x12\r\n\x05\x66lags\x18\x04 \x01(\r\"H\n\nBatchMemOp\x12+\n\x03ops\x18\x01 \x03(\x0b\x32\x1e.flare.runtime.BatchMemOpEntry\x12\r\n\x05\x66lags\x18\x02 \x01(\r\"\x94\x02\n\x04Node\x12\'\n\x06kernel\x18\x01 \x01(\x0b\x32\x15.flare.runtime.KernelH\x00\x12\'\n\x06memset\x18\x02 \x01(\x0b\x32\x15.flare.runtime.MemsetH\x00\x12#\n\x04\x63opy\x18\x03 \x01(\x0b\x32\x13.flare.runtime.CopyH\x00\x12%\n\x05\x65mpty\x18\x04 \x01(\x0b\x32\x14.flare.runtime.EmptyH\x00\x12.\n\nevent_wait\x18\x05 \x01(\x0b\x32\x18.flare.runtime.EventWaitH\x00\x12\x31\n\x0c\x62\x61tch_mem_op\x18\x06 \x01(\x0b\x32\x19.flare.runtime.BatchMemOpH\x00\x42\x0b\n\toperation\"9\n\x04\x45\x64ge\x12\x0e\n\x06source\x18\x01 \x01(\x04\x12\x13\n\x0b\x64\x65stination\x18\x02 \x01(\x04\x12\x0c\n\x04\x64\x61ta\x18\x03 \x01(\x0c\"\xaa\x03\n\tExecution\x12\x13\n\x0b\x61\x62i_version\x18\x01 \x01(\r\x12\x12\n\nmax_active\x18\x02 \x01(\x04\x12\x19\n\x11input_frame_bytes\x18\x03 \x01(\x04\x12&\n\x07\x62uffers\x18\x04 \x03(\x0b\x32\x15.flare.runtime.Buffer\x12-\n\x06graphs\x18\x05 \x03(\x0b\x32\x1d.flare.runtime.ExecutionGraph\x12\x31\n\rtuning_graphs\x18\x06 \x03(\x0b\x32\x1a.flare.runtime.TuningGraph\x12!\n\x19\x63ompletion_token_capacity\x18\x07 \x01(\r\x12;\n\x12persistent_workers\x18\x08 \x03(\x0b\x32\x1f.flare.runtime.PersistentWorker\x12\x35\n\x0f\x61sync_transfers\x18\t \x03(\x0b\x32\x1c.flare.runtime.AsyncTransfer\x12\x38\n\x10grammar_delivery\x18\n \x01(\x0b\x32\x1e.flare.runtime.GrammarDelivery\"\xf7\x01\n\x0fGrammarDelivery\x12\x16\n\x0emailbox_buffer\x18\x01 \x01(\t\x12\x1d\n\x15row_mask_index_buffer\x18\x02 \x01(\t\x12\x14\n\x0cmasks_buffer\x18\x03 \x01(\t\x12\x13\n\x0bready_event\x18\x04 \x01(\t\x12\x17\n\x0fmax_packed_rows\x18\x05 \x01(\r\x12\x12\n\nmask_words\x18\x06 \x01(\r\x12\x1d\n\x15\x63ommit_token_capacity\x18\x07 \x01(\r\x12\x1f\n\x12readiness_interval\x18\x08 \x01(\rH\x00\x88\x01\x01\x42\x15\n\x13_readiness_interval\"\xb1\x02\n\rAsyncTransfer\x12\x0c\n\x04name\x18\x01 \x01(\t\x12\x13\n\x0b\x64\x65vice_pool\x18\x02 \x01(\t\x12)\n\x07\x63ontrol\x18\x03 \x01(\x0b\x32\x18.flare.runtime.Reference\x12\x15\n\rcontrol_bytes\x18\x04 \x01(\x04\x12\x34\n\x12\x64\x65vice_completions\x18\x05 \x01(\x0b\x32\x18.flare.runtime.Reference\x12\x18\n\x10\x63ompletion_slots\x18\x06 \x01(\r\x12\x15\n\rring_capacity\x18\x07 \x01(\r\x12\x1b\n\x13max_host_pool_bytes\x18\x08 \x01(\x04\x12\x11\n\talignment\x18\t \x01(\r\x12$\n\x07\x65xtents\x18\n \x03(\x0b\x32\x13.flare.runtime.Span\"\xa9\x01\n\x10PersistentWorker\x12\x17\n\x0fworker_sm_count\x18\x01 \x01(\r\x12\r\n\x05graph\x18\x02 \x01(\t\x12+\n\tstop_flag\x18\x03 \x01(\x0b\x32\x18.flare.runtime.Reference\x12)\n\x07metrics\x18\x04 \x01(\x0b\x32\x18.flare.runtime.Reference\x12\x15\n\rmetrics_count\x18\x05 \x01(\r\"C\n\x0bTuningGraph\x12\x0c\n\x04name\x18\x01 \x01(\t\x12\x0f\n\x07outputs\x18\x02 \x03(\t\x12\x15\n\rstatus_buffer\x18\x03 \x01(\t\"\x82\x01\n\x06\x42uffer\x12\x0c\n\x04name\x18\x01 \x01(\t\x12\x0e\n\x06nbytes\x18\x02 \x01(\x04\x12\r\n\x05\x64type\x18\x03 \x01(\t\x12\r\n\x05shape\x18\x04 \x03(\x04\x12\x0f\n\x07strides\x18\x05 \x03(\x04\x12+\n\treference\x18\x06 \x01(\x0b\x32\x18.flare.runtime.Reference\"\xe7\x04\n\x0e\x45xecutionGraph\x12\x0c\n\x04name\x18\x01 \x01(\t\x12\x0c\n\x04kind\x18\x02 \x01(\t\x12\x15\n\rsampling_mode\x18\x03 \x01(\t\x12\x16\n\x0e\x62\x61tch_capacity\x18\x04 \x01(\x04\x12\x16\n\x0etoken_capacity\x18\x05 \x01(\x04\x12\x33\n\x0einput_bindings\x18\x06 \x03(\x0b\x32\x1b.flare.runtime.InputBinding\x12\x19\n\x0c\x64raft_tokens\x18\x07 \x01(\rH\x00\x88\x01\x01\x12\x1a\n\rverify_tokens\x18\x08 \x01(\rH\x01\x88\x01\x01\x12\x30\n\x0c\x64raft_source\x18\t \x01(\x0e\x32\x1a.flare.runtime.DraftSource\x12 \n\x13speculation_enabled\x18\n \x01(\x08H\x02\x88\x01\x01\x12\x1d\n\x15\x65stimated_duration_ns\x18\x0b \x01(\x04\x12\x18\n\x10prefill_capacity\x18\x0c \x01(\x04\x12\x1d\n\x15packed_token_capacity\x18\r \x01(\x04\x12\x18\n\x10\x63onfidence_width\x18\x0e \x01(\r\x12\x33\n\x0etuned_bindings\x18\x0f \x03(\x0b\x32\x1b.flare.runtime.TunedBinding\x12\x36\n\x0foutput_bindings\x18\x10 \x03(\x0b\x32\x1d.flare.runtime.OutputReadback\x12\x18\n\x10grammar_delivery\x18\x11 \x01(\x08\x42\x0f\n\r_draft_tokensB\x10\n\x0e_verify_tokensB\x16\n\x14_speculation_enabled\"=\n\x0eOutputReadback\x12\x13\n\x0b\x62uffer_name\x18\x01 \x01(\t\x12\x16\n\x0erank_zero_only\x18\x02 \x01(\x08\"H\n\x0cInputBinding\x12\x13\n\x0b\x62uffer_name\x18\x01 \x01(\t\x12\x13\n\x0bhost_offset\x18\x02 \x01(\x04\x12\x0e\n\x06nbytes\x18\x03 \x01(\x04*\xfa\x01\n\x19PreparationParameterScope\x12+\n\'PREPARATION_PARAMETER_SCOPE_UNSPECIFIED\x10\x00\x12*\n&PREPARATION_PARAMETER_SCOPE_DEPLOYMENT\x10\x01\x12\'\n#PREPARATION_PARAMETER_SCOPE_COMBINE\x10\x02\x12-\n)PREPARATION_PARAMETER_SCOPE_TARGET_WEIGHT\x10\x03\x12,\n(PREPARATION_PARAMETER_SCOPE_DRAFT_WEIGHT\x10\x04*\x8e\x01\n\x0bHistoryKind\x12\x17\n\x13HISTORY_UNSPECIFIED\x10\x00\x12\x13\n\x0fPAGED_KEY_VALUE\x10\x01\x12\x10\n\x0cPAGED_LATENT\x10\x02\x12\x12\n\x0eSLIDING_WINDOW\x10\x03\x12\x13\n\x0fRECURRENT_STATE\x10\x04\x12\x16\n\x12\x43ONTINUATION_STATE\x10\x05*\x80\t\n\x0bValueSource\x12\x15\n\x11VALUE_UNSPECIFIED\x10\x00\x12\x0c\n\x08\x43ONSTANT\x10\x01\x12\x10\n\x0cREQUEST_SLOT\x10\x02\x12\x16\n\x12REQUEST_GENERATION\x10\x03\x12\r\n\tLIVE_ROWS\x10\x04\x12\x10\n\x0cQUERY_LENGTH\x10\x05\x12\x12\n\x0eSAMPLE_ENABLED\x10\x06\x12\x10\n\x0cPROMPT_TOKEN\x10\x07\x12\x11\n\rPENDING_TOKEN\x10\x08\x12\x1c\n\x18PROMPT_AND_PENDING_TOKEN\x10\t\x12\x13\n\x0fPROMPT_POSITION\x10\n\x12\x17\n\x13IMAGE_FEATURE_INDEX\x10\x0b\x12\x16\n\x12IMAGE_LEFT_CONTEXT\x10\x0c\x12\x17\n\x13IMAGE_RIGHT_CONTEXT\x10\r\x12\x0e\n\nPAGE_TABLE\x10\x0e\x12\x13\n\x0fLIVE_STATE_ROWS\x10\x0f\x12\x12\n\x0eLIVE_STATE_ROW\x10\x10\x12\x14\n\x10PREFIX_STATE_ROW\x10\x11\x12\x16\n\x12SNAPSHOT_STATE_ROW\x10\x12\x12\x13\n\x0f\x43ONSUMED_TOKENS\x10\x13\x12\x1c\n\x18SNAPSHOT_CONSUMED_TOKENS\x10\x14\x12\x0f\n\x0bPREFILL_ROW\x10\x15\x12\x11\n\rSAMPLING_SEED\x10\x16\x12\x17\n\x13SAMPLING_PARAMETERS\x10\x17\x12\x12\n\x0eSAMPLING_TOP_K\x10\x18\x12\x12\n\x0eMAX_NEW_TOKENS\x10\x19\x12\x11\n\rEOS_TOKEN_IDS\x10\x1a\x12\r\n\tEOS_COUNT\x10\x1b\x12\x14\n\x10PROMPT_HISTOGRAM\x10\x1c\x12\x10\n\x0cGRAMMAR_MASK\x10\x1d\x12\x13\n\x0fGRAMMAR_ENABLED\x10\x1e\x12\x12\n\x0e\x43OPY_TOKEN_IDS\x10\x1f\x12\x14\n\x10\x43OPY_TOKEN_COUNT\x10 \x12\x18\n\x14\x43OPY_CONSUMED_TOKENS\x10!\x12\x13\n\x0f\x43OPY_GENERATION\x10\"\x12\x15\n\x11\x43OPY_GRAMMAR_MASK\x10#\x12\x16\n\x12\x43OPY_GRAMMAR_COUNT\x10$\x12\x10\n\x0cIMAGE_TENSOR\x10%\x12\x16\n\x12IMAGE_FEATURE_SLOT\x10&\x12\x17\n\x13PROMPT_TARGET_TOKEN\x10\'\x12\x1c\n\x18SPECULATIVE_PREFIX_LIMIT\x10(\x12\x1a\n\x16PROMPT_LOOKAHEAD_TOKEN\x10)\x12\x1b\n\x17PROMPT_LOOKAHEAD_LENGTH\x10*\x12\x12\n\x0e\x43ORE_PARAMETER\x10+\x12\x18\n\x14\x44IFFUSION_STEP_INDEX\x10,\x12\x18\n\x14\x44IFFUSION_STEP_COUNT\x10-\x12\x0f\n\x0bIMAGE_WIDTH\x10.\x12\x10\n\x0cIMAGE_HEIGHT\x10/\x12\x10\n\x0cVIDEO_FRAMES\x10\x30\x12\x12\n\x0eLANGUAGE_INDEX\x10\x31\x12\x10\n\x0c\x41UDIO_TENSOR\x10\x32\x12\x16\n\x12\x41UDIO_FEATURE_SLOT\x10\x33\x12\x10\n\x0c\x41UDIO_LENGTH\x10\x34*|\n\rInputIndexing\x12\x18\n\x14INDEXING_UNSPECIFIED\x10\x00\x12\n\n\x06SCALAR\x10\x01\x12\x12\n\x0eSUBMISSION_ROW\x10\x02\x12\x0f\n\x0bREQUEST_ROW\x10\x03\x12\x10\n\x0cPACKED_TOKEN\x10\x04\x12\x0e\n\nACTIVE_ROW\x10\x05*T\n\x0fStateAccessKind\x12\x1c\n\x18STATE_ACCESS_UNSPECIFIED\x10\x00\x12\x08\n\x04READ\x10\x01\x12\t\n\x05WRITE\x10\x02\x12\x0e\n\nREAD_WRITE\x10\x03*\xe0\x02\n\x0eGraphOperation\x12\x1f\n\x1bGRAPH_OPERATION_UNSPECIFIED\x10\x00\x12\x08\n\x04INIT\x10\x01\x12\x0b\n\x07RESTORE\x10\x02\x12\x0c\n\x08SNAPSHOT\x10\x03\x12\x0b\n\x07PREFILL\x10\x04\x12\n\n\x06\x44\x45\x43ODE\x10\x05\x12\n\n\x06RESUME\x10\x06\x12\n\n\x06VISION\x10\x07\x12\x0f\n\x0bSPECULATIVE\x10\x08\x12\t\n\x05MIXED\x10\t\x12\x12\n\x0eSCORED_PREFILL\x10\x0c\x12\x14\n\x10TERMINAL_PREFILL\x10\x0e\x12\x14\n\x10\x44IFFUSION_ENCODE\x10\x0f\x12\x15\n\x11\x44IFFUSION_DENOISE\x10\x10\x12\x14\n\x10\x44IFFUSION_DECODE\x10\x11\x12\x10\n\x0c\x41UDIO_ENCODE\x10\x12\"\x04\x08\n\x10\n\"\x04\x08\x0b\x10\x0b\"\x04\x08\r\x10\r*\x08PROPOSAL*\x0cVERIFICATION*\x12PACKED_SPECULATIVE*\xd4\x01\n\nOutputKind\x12\x1b\n\x17OUTPUT_KIND_UNSPECIFIED\x10\x00\x12\x10\n\x0cIMAGE_RGB_U8\x10\x01\x12\x11\n\rIMAGE_RGBA_U8\x10\x02\x12\x18\n\x14IMAGE_PREVIEW_RGB_U8\x10\x03\x12\x10\n\x0cVIDEO_RGB_U8\x10\x04\x12\x11\n\rAUDIO_PCM_F32\x10\x05\x12\x0f\n\x0bTEXT_TOKENS\x10\x06\x12\x0c\n\x08LOGPROBS\x10\x07\x12\x13\n\x0fPROMPT_LOGPROBS\x10\x08\x12\x11\n\rVIDEO_NV12_U8\x10\t*\xcb\x01\n\x0eToolParserKind\x12\x1b\n\x17TOOL_PARSER_UNSPECIFIED\x10\x00\x12\x0e\n\nQWEN_CODER\x10\x01\x12\x15\n\x11GLM_ARGUMENT_TAGS\x10\x02\x12\x08\n\x04\x44SML\x10\x03\x12\x08\n\x04XTML\x10\x04\x12\x0f\n\x0bMINIMAX_XML\x10\x05\x12\x0e\n\nGEMMA_CALL\x10\x06\x12\x08\n\x04\x41TEM\x10\x07\x12\x0c\n\x08TML_JSON\x10\x08\x12\x0f\n\x0bTAGGED_JSON\x10\t\x12\x17\n\x13\x44\x45LIMITED_ARGS_JSON\x10\n*\xa6\x01\n\x13ReasoningParserKind\x12 \n\x1cREASONING_PARSER_UNSPECIFIED\x10\x00\x12\x0e\n\nTHINK_TAGS\x10\x01\x12\x0e\n\nXTML_THINK\x10\x02\x12\x0c\n\x08MM_THINK\x10\x03\x12\x13\n\x0f\x43HANNEL_THOUGHT\x10\x04\x12\x15\n\x11RECIPIENT_HEADERS\x10\x05\x12\x13\n\x0f\x43ONTENT_HEADERS\x10\x06*\xc3\x03\n\x14ImagePreparationKind\x12!\n\x1dIMAGE_PREPARATION_UNSPECIFIED\x10\x00\x12\x1a\n\x16QWEN_IMAGE_PREPARATION\x10\x01\x12\x1a\n\x16MIMO_IMAGE_PREPARATION\x10\x02\x12\x1e\n\x1a\x44\x45\x45PSEEK_IMAGE_PREPARATION\x10\x03\x12\x1d\n\x19MOONVIT_IMAGE_PREPARATION\x10\x04\x12\x1a\n\x16STEP_IMAGE_PREPARATION\x10\x05\x12\x1b\n\x17RADIO_IMAGE_PREPARATION\x10\x06\x12(\n$DEEPSEEK_ROW_MAJOR_IMAGE_PREPARATION\x10\x07\x12\x19\n\x15GLM_IMAGE_PREPARATION\x10\x08\x12!\n\x1dPATCH_MERGE_IMAGE_PREPARATION\x10\t\x12!\n\x1dPADDED_GRID_IMAGE_PREPARATION\x10\n\x12!\n\x1d\x41REA_BUDGET_IMAGE_PREPARATION\x10\x0b\x12*\n&MAX_SIDE_PATCH_MERGE_IMAGE_PREPARATION\x10\x0c*\xd3\x02\n\x0fImageLayoutKind\x12\x1c\n\x18IMAGE_LAYOUT_UNSPECIFIED\x10\x00\x12\x15\n\x11QWEN_IMAGE_LAYOUT\x10\x01\x12\x15\n\x11MIMO_IMAGE_LAYOUT\x10\x02\x12\x19\n\x15\x44\x45\x45PSEEK_IMAGE_LAYOUT\x10\x03\x12\x18\n\x14MOONVIT_IMAGE_LAYOUT\x10\x04\x12\x15\n\x11STEP_IMAGE_LAYOUT\x10\x05\x12\x16\n\x12RADIO_IMAGE_LAYOUT\x10\x06\x12#\n\x1f\x44\x45\x45PSEEK_ROW_MAJOR_IMAGE_LAYOUT\x10\x07\x12\x14\n\x10GLM_IMAGE_LAYOUT\x10\x08\x12\x1a\n\x16\x42RACKETED_IMAGE_LAYOUT\x10\t\x12\x1c\n\x18\x43LASS_TOKEN_IMAGE_LAYOUT\x10\n\x12\x1b\n\x17ROW_BROKEN_IMAGE_LAYOUT\x10\x0b*x\n\x10VideoFramingKind\x12\x1d\n\x19VIDEO_FRAMING_UNSPECIFIED\x10\x00\x12\x1c\n\x18\x43ONTIGUOUS_VIDEO_FRAMING\x10\x01\x12\'\n#TIMESTAMPED_BRACKETED_VIDEO_FRAMING\x10\x02*e\n\rPromptEncoder\x12\x10\n\x0cPROMPT_JINJA\x10\x00\x12\x0f\n\x0b\x44\x45\x45PSEEK_V4\x10\x01\x12\x10\n\x0c\x44\x45\x45PSEEK_V41\x10\x02\x12\n\n\x06TML_V0\x10\x03\x12\x13\n\x0fPROMPT_RAW_TEXT\x10\x04*B\n\x10TemplateEncoding\x12\x11\n\rTEMPLATE_TEXT\x10\x00\x12\x1b\n\x17TEMPLATE_TOKEN_SEGMENTS\x10\x01*/\n\x06Memory\x12\n\n\x06\x44\x45VICE\x10\x00\x12\x0f\n\x0bMAPPED_HOST\x10\x01\x12\x08\n\x04PEER\x10\x02*9\n\x08\x43\x61pacity\x12\x0e\n\nSTATE_ROWS\x10\x00\x12\x0c\n\x08KV_PAGES\x10\x01\x12\x0f\n\x0b\x44\x45VICE_POOL\x10\x02*-\n\x0eRelocationKind\x12\x0b\n\x07POINTER\x10\x00\x12\x0e\n\nTENSOR_MAP\x10\x01*\x93\x01\n\x15\x43ooperativeGridPolicy\x12\'\n#COOPERATIVE_GRID_POLICY_UNSPECIFIED\x10\x00\x12.\n*COOPERATIVE_GRID_POLICY_CLAMP_LARGEST_AXIS\x10\x01\x12!\n\x1d\x43OOPERATIVE_GRID_POLICY_FIXED\x10\x02*4\n\x0b\x44raftSource\x12\x0c\n\x08NO_DRAFT\x10\x00\x12\x07\n\x03MTP\x10\x01\x12\x0e\n\nCOPY_DRAFT\x10\x02\x62\x06proto3')
++DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\x12runtime_core.proto\x12\rflare.runtime\"\x99\x01\n\x0eProtectedIndex\x12\x0f\n\x07version\x18\x01 \x01(\r\x12\x0f\n\x07\x63ore_id\x18\x02 \x01(\x0c\x12\x0e\n\x06signer\x18\x03 \x01(\x0c\x12*\n\x06groups\x18\x04 \x03(\x0b\x32\x1a.flare.runtime.SignedGroup\x12)\n\x05ranks\x18\x05 \x03(\x0b\x32\x1a.flare.runtime.SignedGroup\"<\n\x0bSignedGroup\x12\x0c\n\x04kind\x18\x01 \x01(\r\x12\x0c\n\x04\x62ody\x18\x02 \x01(\x0c\x12\x11\n\tsignature\x18\x03 \x01(\x0c\"\xcc\x01\n\x11PublisherMetadata\x12(\n\x05index\x18\x01 \x01(\x0b\x32\x19.flare.runtime.ModelIndex\x12\x11\n\tnamespace\x18\x02 \x01(\t\x12\x17\n\x0fofficial_source\x18\x03 \x01(\t\x12\x14\n\x0cgroup_hashes\x18\x04 \x03(\x0c\x12\x13\n\x0b\x64\x65velopment\x18\x05 \x01(\x08\x12\r\n\x05ranks\x18\x06 \x01(\r\x12\'\n\x07license\x18\x07 \x01(\x0b\x32\x16.flare.runtime.License\"%\n\x07License\x12\x0c\n\x04name\x18\x01 \x01(\t\x12\x0c\n\x04link\x18\x02 \x01(\t\"F\n\x0fResourceCatalog\x12\x33\n\tresources\x18\x01 \x03(\x0b\x32 .flare.runtime.ProtectedResource\"^\n\x11ProtectedResource\x12\x0e\n\x06offset\x18\x01 \x01(\x04\x12\x14\n\x0cstored_bytes\x18\x02 \x01(\x04\x12\x13\n\x0bplain_bytes\x18\x03 \x01(\x04\x12\x0e\n\x06sha256\x18\x04 \x03(\x0c\"`\n\nStoredData\x12\x0e\n\x06nbytes\x18\x01 \x01(\x04\x12\x0e\n\x06sha256\x18\x02 \x01(\x0c\x12\x0e\n\x06offset\x18\x03 \x01(\x04\x12\"\n\x05parts\x18\x04 \x03(\x0b\x32\x13.flare.runtime.Span\"\xd9\x01\n\x0eRankProtection\x12\x0c\n\x04rank\x18\x01 \x01(\r\x12*\n\x06\x62undle\x18\x02 \x01(\x0b\x32\x1a.flare.runtime.BundleIndex\x12\x33\n\x0b\x65xecutables\x18\x03 \x01(\x0b\x32\x1e.flare.runtime.ResourceCatalog\x12/\n\x07support\x18\x04 \x01(\x0b\x32\x1e.flare.runtime.ResourceCatalog\x12\'\n\x04\x64\x61ta\x18\x05 \x01(\x0b\x32\x19.flare.runtime.StoredData\"\x8c\x04\n\nModelIndex\x12\x0f\n\x07version\x18\x01 \x01(\r\x12)\n\x05ranks\x18\x02 \x03(\x0b\x32\x1a.flare.runtime.BundleIndex\x12.\n\x0bpeer_memory\x18\x03 \x03(\x0b\x32\x19.flare.runtime.PeerMemory\x12$\n\x06\x61ssets\x18\x05 \x03(\x0b\x32\x14.flare.runtime.Asset\x12%\n\x06\x65ngram\x18\x06 \x01(\x0b\x32\x15.flare.runtime.Engram\x12\x43\n\x11sampling_defaults\x18\x07 \x01(\x0b\x32(.flare.runtime.DefaultSamplingParameters\x12\x31\n\x08\x66rontend\x18\x08 \x01(\x0b\x32\x1f.flare.runtime.FrontendSettings\x12\'\n\x07\x63luster\x18\t \x01(\x0b\x32\x16.flare.runtime.Cluster\x12\x30\n\x08\x63ontract\x18\n \x01(\x0b\x32\x1e.flare.runtime.ServingContract\x12\x33\n\x07rebuild\x18\x0b \x01(\x0b\x32\x1e.flare.runtime.RebuildManifestB\x02\x18\x01\x12\x37\n\x0bpreparation\x18\x0c \x01(\x0b\x32\".flare.runtime.PreparationManifestJ\x04\x08\x04\x10\x05\"\xf9\x01\n\x13PreparationManifest\x12\x0f\n\x07version\x18\x01 \x01(\r\x12\x0e\n\x06recipe\x18\x02 \x01(\t\x12\x17\n\x0fsource_identity\x18\x03 \x01(\t\x12\x1d\n\x15\x63heckpoint_repository\x18\x04 \x01(\t\x12\x1b\n\x13\x63heckpoint_revision\x18\x05 \x01(\t\x12\x18\n\x10local_checkpoint\x18\x06 \x01(\x08\x12\x19\n\x11reproduction_args\x18\x07 \x03(\t\x12\x37\n\nparameters\x18\x08 \x03(\x0b\x32#.flare.runtime.PreparationParameter\"\x8c\x01\n\x14PreparationParameter\x12\x0b\n\x03key\x18\x01 \x01(\t\x12\x37\n\x05scope\x18\x02 \x01(\x0e\x32(.flare.runtime.PreparationParameterScope\x12.\n\x05value\x18\x03 \x01(\x0b\x32\x1f.flare.runtime.PreparationValue\"\xc6\x01\n\x10PreparationValue\x12\x14\n\nbool_value\x18\x01 \x01(\x08H\x00\x12\x13\n\tint_value\x18\x02 \x01(\x03H\x00\x12\x14\n\nuint_value\x18\x03 \x01(\x04H\x00\x12\x15\n\x0b\x66loat_value\x18\x04 \x01(\x01H\x00\x12\x16\n\x0cstring_value\x18\x05 \x01(\tH\x00\x12\x39\n\nlist_value\x18\x06 \x01(\x0b\x32#.flare.runtime.PreparationValueListH\x00\x42\x07\n\x05value\"G\n\x14PreparationValueList\x12/\n\x06values\x18\x01 \x03(\x0b\x32\x1f.flare.runtime.PreparationValue\"\xdb\x07\n\x0fRebuildManifest\x12\x0f\n\x07version\x18\x01 \x01(\r\x12\x0e\n\x06recipe\x18\x02 \x01(\t\x12\x17\n\x0fsource_identity\x18\x03 \x01(\t\x12\x1d\n\x15\x63heckpoint_repository\x18\x04 \x01(\t\x12\x1b\n\x13\x63heckpoint_revision\x18\x05 \x01(\t\x12\x17\n\x0ftensor_parallel\x18\x06 \x01(\r\x12\x17\n\x0fmax_concurrency\x18\x07 \x01(\x04\x12\x15\n\rprefill_chunk\x18\x08 \x01(\x04\x12\x19\n\x11image_concurrency\x18\t \x01(\x04\x12\x18\n\x10\x63ontext_parallel\x18\n \x01(\x08\x12\x16\n\x0estream_overlap\x18\x0b \x01(\x08\x12\x15\n\rmixed_prefill\x18\x0c \x01(\x08\x12%\n\x18\x65xpert_scale_compression\x18\r \x01(\tH\x00\x88\x01\x01\x12\x18\n\x10mla_compute_mode\x18\x0e \x01(\t\x12\x11\n\troce_ring\x18\x0f \x01(\x08\x12\x14\n\x0conline_mxfp8\x18\x10 \x01(\x08\x12\x1b\n\x13language_model_only\x18\x11 \x01(\x08\x12\x36\n\x0bspeculation\x18\x12 \x01(\x0b\x32!.flare.runtime.RebuildSpeculation\x12\x19\n\x11\x63ompiled_forwards\x18\x13 \x01(\x08\x12\x15\n\rreserve_bytes\x18\x14 \x01(\x04\x12\x18\n\x10local_checkpoint\x18\x15 \x01(\x08\x12\x12\n\nroce_chain\x18\x16 \x01(\x08\x12\x1e\n\x16shard_hyperconnections\x18\x18 \x01(\x08\x12\x1c\n\x14\x66orce_moe_decode_a16\x18\x1b \x01(\x08\x12\x19\n\x11row_shard_prefill\x18\x1c \x01(\x08\x12\x1a\n\x12online_mxfp8_scope\x18\x1e \x01(\t\x12\x1d\n\x15\x63ontext_parallel_size\x18\x1f \x01(\r\x12\x17\n\x0fprompt_logprobs\x18  \x01(\x08\x12\x17\n\x0f\x61utotune_effort\x18! \x01(\t\x12 \n\x18native_dense_activations\x18\" \x01(\x08\x12\x17\n\x0flock_gpu_clocks\x18# \x01(\x08\x12\x19\n\x11reproduction_args\x18$ \x03(\t:\x02\x18\x01\x42\x1b\n\x19_expert_scale_compressionJ\x04\x08\x17\x10\x18J\x04\x08\x19\x10\x1aJ\x04\x08\x1a\x10\x1bR\x0cjoint_tuningR\x11\x63ollective_tuningR\x16\x63ollective_ladder_json\"\x82\x04\n\x12RebuildSpeculation\x12\x14\n\x0c\x64raft_tokens\x18\x01 \x01(\r\x12\x10\n\x08\x61\x64\x61ptive\x18\x02 \x01(\x08\x12\x17\n\x0fproposal_source\x18\x03 \x01(\t\x12\x16\n\x0ehistory_drafts\x18\x04 \x01(\x08\x12\x16\n\x0etoken_capacity\x18\x05 \x01(\x04\x12\x1b\n\x13packed_verification\x18\x06 \x01(\x08\x12\x1e\n\x16\x64raft_prefix_selection\x18\x07 \x01(\t\x12$\n\x17\x64raft_head_quantization\x18\x08 \x01(\tH\x00\x88\x01\x01\x12%\n\x18markov_head_quantization\x18\t \x01(\tH\x01\x88\x01\x01\x12\x19\n\x0cgraph_budget\x18\n \x01(\x04H\x02\x88\x01\x01\x12$\n\x1cvocabulary_parallel_sampling\x18\x0b \x01(\x08\x12\x0e\n\x06method\x18\x0c \x01(\t\x12\x10\n\x08mtp_only\x18\r \x01(\x08\x12$\n\x17\x64raft_body_quantization\x18\x0e \x01(\tH\x03\x88\x01\x01:\x02\x18\x01\x42\x1a\n\x18_draft_head_quantizationB\x1b\n\x19_markov_head_quantizationB\x0f\n\r_graph_budgetB\x1a\n\x18_draft_body_quantization\"e\n\x0eRebuildWeights\x12\x0f\n\x07version\x18\x01 \x01(\r\x12-\n\x07tensors\x18\x02 \x03(\x0b\x32\x1c.flare.runtime.RebuildTensor\x12\x13\n\x0bunavailable\x18\x03 \x03(\t\"\xa2\x01\n\rRebuildTensor\x12\x0c\n\x04name\x18\x01 \x01(\t\x12\r\n\x05\x64type\x18\x02 \x01(\t\x12\x15\n\relement_bytes\x18\x03 \x01(\r\x12\r\n\x05shape\x18\x04 \x03(\x04\x12\x0e\n\x06stride\x18\x05 \x03(\x04\x12\x13\n\x0blayout_type\x18\x06 \x01(\t\x12)\n\x07storage\x18\x07 \x01(\x0b\x32\x18.flare.runtime.Reference\"\xcb\x06\n\x0fServingContract\x12\x10\n\x08model_id\x18\x01 \x01(\t\x12\x10\n\x08identity\x18\x02 \x01(\t\x12\x34\n\x0emodel_contract\x18\x03 \x01(\x0b\x32\x1c.flare.runtime.ModelContract\x12\x1b\n\x13max_sequence_tokens\x18\x04 \x01(\x04\x12\x1a\n\x12prefill_chunk_size\x18\x05 \x01(\x04\x12\r\n\x05pages\x18\x06 \x01(\x04\x12\x12\n\nstate_rows\x18\x07 \x01(\x04\x12\x11\n\tsnapshots\x18\x08 \x01(\x04\x12\x13\n\x0bpage_tokens\x18\t \x01(\x04\x12\x1a\n\x12speculative_widths\x18\x0b \x03(\x04\x12$\n\x17speculative_fixed_width\x18\x0c \x01(\x04H\x00\x88\x01\x01\x12\x16\n\x0ehistory_drafts\x18\r \x01(\x08\x12#\n\x1bspeculative_proposal_source\x18\x0e \x01(\t\x12\x1b\n\x0emax_new_tokens\x18\x0f \x01(\x04H\x01\x88\x01\x01\x12\x17\n\nmax_active\x18\x10 \x01(\x04H\x02\x88\x01\x01\x12\x14\n\x0cserved_names\x18\x11 \x03(\t\x12\x1a\n\rreserve_bytes\x18\x12 \x01(\x04H\x03\x88\x01\x01\x12\x1b\n\x0equeue_capacity\x18\x13 \x01(\x04H\x04\x88\x01\x01\x12\x1d\n\x10\x66rontend_workers\x18\x14 \x01(\x04H\x05\x88\x01\x01\x12\x1b\n\x0emax_body_bytes\x18\x15 \x01(\x04H\x06\x88\x01\x01\x12\x14\n\x0c\x63ontext_hint\x18\x16 \x01(\t\x12\x15\n\rcapacity_hint\x18\x17 \x01(\t\x12\"\n\x1aspeculative_token_capacity\x18\x18 \x01(\x04\x12 \n\x13\x64\x65\x63ode_weight_bytes\x18\x19 \x01(\x04H\x07\x88\x01\x01\x42\x1a\n\x18_speculative_fixed_widthB\x11\n\x0f_max_new_tokensB\r\n\x0b_max_activeB\x10\n\x0e_reserve_bytesB\x11\n\x0f_queue_capacityB\x13\n\x11_frontend_workersB\x11\n\x0f_max_body_bytesB\x16\n\x14_decode_weight_bytesJ\x04\x08\n\x10\x0b\"\xb4\x03\n\rModelContract\x12\x0f\n\x07version\x18\x01 \x01(\r\x12\x12\n\nvocabulary\x18\x02 \x01(\x04\x12\x18\n\x10input_vocabulary\x18\x03 \x01(\x04\x12-\n\x06vision\x18\x04 \x01(\x0b\x32\x1d.flare.runtime.VisionCapacity\x12+\n\x05\x63\x61\x63he\x18\x05 \x01(\x0b\x32\x1c.flare.runtime.CacheContract\x12,\n\x06graphs\x18\x06 \x03(\x0b\x32\x1c.flare.runtime.GraphContract\x12\x31\n\x08\x66rontend\x18\x07 \x01(\x0b\x32\x1f.flare.runtime.FrontendContract\x12\x35\n\x0f\x63ore_parameters\x18\x08 \x03(\x0b\x32\x1c.flare.runtime.CoreParameter\x12\x38\n\x10iteration_bounds\x18\t \x01(\x0b\x32\x1e.flare.runtime.IterationBounds\x12\x36\n\x0b\x61udio_input\x18\n \x01(\x0b\x32!.flare.runtime.AudioInputCapacity\"\x82\x01\n\x12\x41udioInputCapacity\x12\x15\n\rfeature_slots\x18\x01 \x01(\x04\x12\x13\n\x0bsample_rate\x18\x02 \x01(\r\x12\x10\n\x08\x63hannels\x18\x03 \x01(\r\x12\x13\n\x0bmax_samples\x18\x04 \x01(\x04\x12\x19\n\x11supports_ref_text\x18\x05 \x01(\x08\"N\n\x0fIterationBounds\x12\x15\n\rdefault_steps\x18\x01 \x01(\r\x12\x11\n\tmin_steps\x18\x02 \x01(\r\x12\x11\n\tmax_steps\x18\x03 \x01(\r\"}\n\rCoreParameter\x12\x0c\n\x04name\x18\x01 \x01(\t\x12\x1a\n\rdefault_value\x18\x02 \x01(\x02H\x00\x88\x01\x01\x12\x30\n\x05range\x18\x03 \x01(\x0b\x32!.flare.runtime.CoreParameterRangeB\x10\n\x0e_default_value\"H\n\x12\x43oreParameterRange\x12\x10\n\x03min\x18\x01 \x01(\x02H\x00\x88\x01\x01\x12\x10\n\x03max\x18\x02 \x01(\x02H\x01\x88\x01\x01\x42\x06\n\x04_minB\x06\n\x04_max\"\xa8\x01\n\x0eVisionCapacity\x12\x15\n\rfeature_slots\x18\x05 \x01(\x04\x12\x1c\n\x14\x66\x65\x61tures_per_request\x18\x01 \x01(\x04\x12\x12\n\nmax_images\x18\x02 \x01(\x04\x12\x1b\n\x13patches_per_feature\x18\x03 \x01(\x04\x12\x18\n\x10patch_capacities\x18\x04 \x03(\x04\x12\x16\n\x0epatch_features\x18\x06 \x01(\x04\"\xb8\x01\n\rCacheContract\x12\x13\n\x0bpage_tokens\x18\x01 \x01(\x04\x12-\n\x07regions\x18\x02 \x03(\x0b\x32\x1c.flare.runtime.HistoryRegion\x12\x31\n\x0bpage_tables\x18\x03 \x03(\x0b\x32\x1c.flare.runtime.PageTableView\x12\x30\n\x0c\x63odec_layout\x18\x04 \x01(\x0b\x32\x1a.flare.runtime.CodecLayout\"r\n\x0b\x43odecLayout\x12\x10\n\x08revision\x18\x01 \x01(\r\x12)\n\x06\x66ields\x18\x02 \x03(\x0b\x32\x19.flare.runtime.CodecField\x12\x17\n\ngpu_module\x18\x03 \x01(\tH\x00\x88\x01\x01\x42\r\n\x0b_gpu_module\"N\n\nCodecField\x12\x0e\n\x06\x62uffer\x18\x01 \x01(\t\x12\x0e\n\x06offset\x18\x02 \x01(\x04\x12\x0e\n\x06length\x18\x03 \x01(\x04\x12\x10\n\x08\x65ncoding\x18\x04 \x01(\r\"\xaa\x01\n\rHistoryRegion\x12(\n\x04kind\x18\x01 \x01(\x0e\x32\x1a.flare.runtime.HistoryKind\x12)\n\x07storage\x18\x02 \x01(\x0b\x32\x18.flare.runtime.StateView\x12\x19\n\x11tokens_per_record\x18\x03 \x01(\x04\x12\x15\n\rwindow_tokens\x18\x04 \x01(\x04\x12\x12\n\nreplicated\x18\x05 \x01(\x08\"4\n\rPageTableView\x12\x0e\n\x06\x62uffer\x18\x01 \x01(\t\x12\x13\n\x0bpage_offset\x18\x02 \x01(\x04\"\xc4\x01\n\x0cValueBinding\x12\x0e\n\x06\x62uffer\x18\x01 \x01(\t\x12*\n\x06source\x18\x02 \x01(\x0e\x32\x1a.flare.runtime.ValueSource\x12.\n\x08indexing\x18\x03 \x01(\x0e\x32\x1c.flare.runtime.InputIndexing\x12\x14\n\x0cvalue_offset\x18\x04 \x01(\x12\x12\x0f\n\x07padding\x18\x05 \x01(\x12\x12\x0e\n\x06tensor\x18\x06 \x01(\t\x12\x11\n\tparameter\x18\x07 \x01(\t\"K\n\tStateView\x12\x0e\n\x06\x62uffer\x18\x01 \x01(\t\x12\x0e\n\x06offset\x18\x02 \x01(\x04\x12\x0e\n\x06stride\x18\x03 \x01(\x04\x12\x0e\n\x06nbytes\x18\x04 \x01(\x04\"e\n\x0bStateAccess\x12&\n\x04view\x18\x01 \x01(\x0b\x32\x18.flare.runtime.StateView\x12.\n\x06\x61\x63\x63\x65ss\x18\x02 \x01(\x0e\x32\x1e.flare.runtime.StateAccessKind\"O\n\x10\x43ompletionCursor\x12\'\n\x05state\x18\x01 \x01(\x0b\x32\x18.flare.runtime.StateView\x12\x12\n\nlag_tokens\x18\x02 \x01(\x04\"r\n\rOutputBinding\x12\x0e\n\x06\x62uffer\x18\x01 \x01(\t\x12\'\n\x04kind\x18\x02 \x01(\x0e\x32\x19.flare.runtime.OutputKind\x12\x0f\n\x07rate_hz\x18\x03 \x01(\r\x12\x17\n\x0f\x64\x65\x66\x61ult_variant\x18\x04 \x01(\x08\"4\n\x0cTunedBinding\x12\x0e\n\x06\x62uffer\x18\x01 \x01(\t\x12\x14\n\x0ctuning_graph\x18\x02 \x01(\t\"\xa9\x03\n\rGraphContract\x12\r\n\x05graph\x18\x01 \x01(\t\x12+\n\x06inputs\x18\x02 \x03(\x0b\x32\x1b.flare.runtime.ValueBinding\x12)\n\x05state\x18\x03 \x03(\x0b\x32\x1a.flare.runtime.StateAccess\x12\x1e\n\x16state_rows_per_request\x18\x04 \x01(\x04\x12\x35\n\x0c\x64raft_cursor\x18\x05 \x01(\x0b\x32\x1f.flare.runtime.CompletionCursor\x12\x18\n\x10\x65mbedding_tables\x18\x06 \x03(\r\x12/\n\rpending_token\x18\x07 \x01(\x0b\x32\x18.flare.runtime.StateView\x12+\n\x04kind\x18\x08 \x01(\x0e\x32\x1d.flare.runtime.GraphOperation\x12\x33\n\x0etuned_bindings\x18\t \x03(\x0b\x32\x1b.flare.runtime.TunedBinding\x12-\n\x07outputs\x18\n \x03(\x0b\x32\x1c.flare.runtime.OutputBinding\"\xb5\x01\n\nToolParser\x12+\n\x04kind\x18\x01 \x01(\x0e\x32\x1d.flare.runtime.ToolParserKind\x12\x19\n\x11wrapping_newlines\x18\x02 \x01(\r\x12\x15\n\rtag_separator\x18\x03 \x01(\t\x12\x0c\n\x04open\x18\x04 \x01(\t\x12\r\n\x05\x63lose\x18\x05 \x01(\t\x12\x13\n\x0b\x61rgs_marker\x18\x06 \x01(\t\x12\x16\n\x0e\x63\x61ll_id_marker\x18\x07 \x01(\t\"\x95\x01\n\x0fReasoningParser\x12\x30\n\x04kind\x18\x01 \x01(\x0e\x32\".flare.runtime.ReasoningParserKind\x12\x0c\n\x04open\x18\x02 \x01(\t\x12\r\n\x05\x63lose\x18\x03 \x01(\t\x12\x19\n\x11wrapping_newlines\x18\x04 \x01(\r\x12\x18\n\x10terminal_markers\x18\x05 \x03(\t\"\xca\x01\n\x0ePrefixBoundary\x12\r\n\x05roles\x18\x01 \x03(\t\x12\x18\n\x0b\x61ppend_role\x18\x02 \x01(\tH\x00\x88\x01\x01\x12\x1e\n\x16\x63ontinue_final_message\x18\x03 \x01(\x08\x12\x18\n\x10minimum_messages\x18\x04 \x01(\x04\x12\x16\n\x0erequired_start\x18\x05 \x01(\t\x12\x14\n\x0crequired_end\x18\x06 \x01(\t\x12\x17\n\x0frequired_marker\x18\x07 \x01(\tB\x0e\n\x0c_append_role\"y\n\tImageSpan\x12\x13\n\x0bstart_token\x18\x01 \x01(\r\x12\x11\n\tend_token\x18\x02 \x01(\r\x12\x12\n\nmax_tokens\x18\x03 \x01(\x04\x12\x17\n\x0finterior_tokens\x18\x04 \x03(\r\x12\x17\n\x0funscoped_tokens\x18\x05 \x03(\r\"\x8b\x01\n\x10ImageTokenLayout\x12\x15\n\rfeature_token\x18\x01 \x01(\r\x12&\n\x04span\x18\x02 \x01(\x0b\x32\x18.flare.runtime.ImageSpan\x12 \n\x13video_feature_token\x18\x03 \x01(\rH\x00\x88\x01\x01\x42\x16\n\x14_video_feature_token\"\xd6\x04\n\x10\x46rontendContract\x12(\n\x05tools\x18\x01 \x01(\x0b\x32\x19.flare.runtime.ToolParser\x12\x31\n\treasoning\x18\x02 \x01(\x0b\x32\x1e.flare.runtime.ReasoningParser\x12\x43\n\x11image_preparation\x18\x03 \x01(\x0e\x32#.flare.runtime.ImagePreparationKindH\x00\x88\x01\x01\x12\x39\n\x0cimage_layout\x18\x04 \x01(\x0e\x32\x1e.flare.runtime.ImageLayoutKindH\x01\x88\x01\x01\x12\x17\n\x0frejected_tokens\x18\x05 \x03(\r\x12\x1b\n\x13position_dimensions\x18\x06 \x01(\r\x12\x18\n\x10\x61ssistant_marker\x18\x07 \x01(\t\x12\x1b\n\x13message_end_markers\x18\x08 \x03(\t\x12\x36\n\x0fprefix_boundary\x18\t \x01(\x0b\x32\x1d.flare.runtime.PrefixBoundary\x12\x35\n\x0cimage_tokens\x18\n \x01(\x0b\x32\x1f.flare.runtime.ImageTokenLayout\x12-\n\x06speech\x18\x0b \x01(\x0b\x32\x1d.flare.runtime.SpeechFrontend\x12\x33\n\x10reasoning_effort\x18\x0c \x01(\x0b\x32\x19.flare.runtime.EnumValuesB\x14\n\x12_image_preparationB\x0f\n\r_image_layout\"3\n\nEnumValues\x12\x0e\n\x06values\x18\x01 \x03(\t\x12\x15\n\rdefault_value\x18\x02 \x01(\t\"\xab\x01\n\x0eSpeechFrontend\x12\x11\n\tlanguages\x18\x01 \x03(\t\x12\x18\n\x10\x64\x65\x66\x61ult_language\x18\x02 \x01(\t\x12\x1d\n\x15supports_instructions\x18\x03 \x01(\x08\x12*\n\"default_max_tokens_per_input_token\x18\x04 \x01(\r\x12!\n\x19\x64\x65\x66\x61ult_max_tokens_offset\x18\x05 \x01(\r\"1\n\x07\x43luster\x12\r\n\x05world\x18\x01 \x01(\r\x12\x11\n\texport_id\x18\x03 \x01(\tJ\x04\x08\x02\x10\x03\"\x8c\x03\n\x19\x44\x65\x66\x61ultSamplingParameters\x12\x11\n\x04seed\x18\x01 \x01(\x04H\x00\x88\x01\x01\x12\x18\n\x0btemperature\x18\x02 \x01(\x02H\x01\x88\x01\x01\x12\x12\n\x05top_k\x18\x03 \x01(\x05H\x02\x88\x01\x01\x12\x12\n\x05top_p\x18\x04 \x01(\x02H\x03\x88\x01\x01\x12\x12\n\x05min_p\x18\x05 \x01(\x02H\x04\x88\x01\x01\x12\x1f\n\x12repetition_penalty\x18\x06 \x01(\x02H\x05\x88\x01\x01\x12\x1d\n\x10presence_penalty\x18\x07 \x01(\x02H\x06\x88\x01\x01\x12\x1e\n\x11\x66requency_penalty\x18\x08 \x01(\x02H\x07\x88\x01\x01\x12-\n\x06ranges\x18\t \x01(\x0b\x32\x1d.flare.runtime.SamplingRangesB\x07\n\x05_seedB\x0e\n\x0c_temperatureB\x08\n\x06_top_kB\x08\n\x06_top_pB\x08\n\x06_min_pB\x15\n\x13_repetition_penaltyB\x13\n\x11_presence_penaltyB\x14\n\x12_frequency_penalty\"H\n\x12SamplingFloatRange\x12\x10\n\x03min\x18\x01 \x01(\x02H\x00\x88\x01\x01\x12\x10\n\x03max\x18\x02 \x01(\x02H\x01\x88\x01\x01\x42\x06\n\x04_minB\x06\n\x04_max\"F\n\x10SamplingIntRange\x12\x10\n\x03min\x18\x01 \x01(\x05H\x00\x88\x01\x01\x12\x10\n\x03max\x18\x02 \x01(\x05H\x01\x88\x01\x01\x42\x06\n\x04_minB\x06\n\x04_max\"\x96\x03\n\x0eSamplingRanges\x12\x36\n\x0btemperature\x18\x01 \x01(\x0b\x32!.flare.runtime.SamplingFloatRange\x12.\n\x05top_k\x18\x02 \x01(\x0b\x32\x1f.flare.runtime.SamplingIntRange\x12\x30\n\x05top_p\x18\x03 \x01(\x0b\x32!.flare.runtime.SamplingFloatRange\x12\x30\n\x05min_p\x18\x04 \x01(\x0b\x32!.flare.runtime.SamplingFloatRange\x12=\n\x12repetition_penalty\x18\x05 \x01(\x0b\x32!.flare.runtime.SamplingFloatRange\x12;\n\x10presence_penalty\x18\x06 \x01(\x0b\x32!.flare.runtime.SamplingFloatRange\x12<\n\x11\x66requency_penalty\x18\x07 \x01(\x0b\x32!.flare.runtime.SamplingFloatRange\"\xf7\x02\n\x10\x46rontendSettings\x12\x33\n\ttokenizer\x18\x01 \x01(\x0b\x32 .flare.runtime.TokenizerSettings\x12+\n\x05image\x18\x02 \x01(\x0b\x32\x1c.flare.runtime.ImageSettings\x12\x15\n\reos_token_ids\x18\x03 \x03(\r\x12:\n\x11template_encoding\x18\x04 \x01(\x0e\x32\x1f.flare.runtime.TemplateEncoding\x12\x34\n\x0eprompt_encoder\x18\x05 \x01(\x0e\x32\x1c.flare.runtime.PromptEncoder\x12\'\n\x1aimage_placeholder_token_id\x18\x06 \x01(\rH\x00\x88\x01\x01\x12\x30\n\x05video\x18\x07 \x01(\x0b\x32!.flare.runtime.VideoInputSettingsB\x1d\n\x1b_image_placeholder_token_id\"\xd6\x01\n\x12VideoInputSettings\x12\x1b\n\x13temporal_patch_size\x18\x01 \x01(\r\x12\x14\n\x0c\x63hunk_frames\x18\x02 \x01(\r\x12\x0b\n\x03\x66ps\x18\x03 \x01(\x02\x12\x12\n\nmin_frames\x18\x04 \x01(\r\x12\x12\n\nmax_frames\x18\x05 \x01(\r\x12\x12\n\nmin_pixels\x18\x06 \x01(\x04\x12\x12\n\nmax_pixels\x18\x07 \x01(\x04\x12\x30\n\x07\x66raming\x18\x08 \x01(\x0e\x32\x1f.flare.runtime.VideoFramingKind\"\xdc\x02\n\x11TokenizerSettings\x12\x16\n\tbos_token\x18\x01 \x01(\tH\x00\x88\x01\x01\x12\x16\n\teos_token\x18\x02 \x01(\tH\x01\x88\x01\x01\x12\x16\n\tunk_token\x18\x03 \x01(\tH\x02\x88\x01\x01\x12\x16\n\tsep_token\x18\x04 \x01(\tH\x03\x88\x01\x01\x12\x16\n\tpad_token\x18\x05 \x01(\tH\x04\x88\x01\x01\x12\x16\n\tcls_token\x18\x06 \x01(\tH\x05\x88\x01\x01\x12\x17\n\nmask_token\x18\x07 \x01(\tH\x06\x88\x01\x01\x12;\n\x19\x61\x64\x64itional_special_tokens\x18\x08 \x01(\x0b\x32\x18.flare.runtime.TokenListB\x0c\n\n_bos_tokenB\x0c\n\n_eos_tokenB\x0c\n\n_unk_tokenB\x0c\n\n_sep_tokenB\x0c\n\n_pad_tokenB\x0c\n\n_cls_tokenB\r\n\x0b_mask_token\"\x1b\n\tTokenList\x12\x0e\n\x06values\x18\x01 \x03(\t\"\x8a\x05\n\rImageSettings\x12\x30\n\x04qwen\x18\x01 \x01(\x0b\x32 .flare.runtime.QwenImageSettingsH\x00\x12\x30\n\x04mimo\x18\x02 \x01(\x0b\x32 .flare.runtime.MimoImageSettingsH\x00\x12)\n\tdeepseek4\x18\x03 \x01(\x0b\x32\x14.flare.runtime.EmptyH\x00\x12\'\n\x07moonvit\x18\x04 \x01(\x0b\x32\x14.flare.runtime.EmptyH\x00\x12$\n\x04step\x18\x05 \x01(\x0b\x32\x14.flare.runtime.EmptyH\x00\x12%\n\x05radio\x18\x06 \x01(\x0b\x32\x14.flare.runtime.EmptyH\x00\x12J\n\x12\x64\x65\x65pseek_row_major\x18\x07 \x01(\x0b\x32,.flare.runtime.DeepseekRowMajorImageSettingsH\x00\x12#\n\x03glm\x18\x08 \x01(\x0b\x32\x14.flare.runtime.EmptyH\x00\x12=\n\x0bpatch_merge\x18\t \x01(\x0b\x32&.flare.runtime.PatchMergeImageSettingsH\x00\x12+\n\x0bpadded_grid\x18\n \x01(\x0b\x32\x14.flare.runtime.EmptyH\x00\x12=\n\x0b\x61rea_budget\x18\x0b \x01(\x0b\x32&.flare.runtime.AreaBudgetImageSettingsH\x00\x12M\n\x14max_side_patch_merge\x18\x0c \x01(\x0b\x32-.flare.runtime.MaxSidePatchMergeImageSettingsH\x00\x42\t\n\x07profile\"\xd8\x01\n\x1eMaxSidePatchMergeImageSettings\x12\x12\n\npatch_size\x18\x01 \x01(\r\x12\x1a\n\x12spatial_merge_size\x18\x02 \x01(\r\x12\x16\n\x0emax_image_size\x18\x03 \x01(\r\x12\x12\n\nimage_mean\x18\x04 \x03(\x02\x12\x11\n\timage_std\x18\x05 \x03(\x02\x12\x13\n\x0bimage_token\x18\x06 \x01(\t\x12\x19\n\x11image_break_token\x18\x07 \x01(\t\x12\x17\n\x0fimage_end_token\x18\x08 \x01(\t\"\xb9\x01\n\x17PatchMergeImageSettings\x12\x12\n\npatch_size\x18\x01 \x01(\r\x12\x12\n\nmin_pixels\x18\x02 \x01(\x04\x12\x12\n\nmax_pixels\x18\x03 \x01(\x04\x12\x12\n\nimage_mean\x18\x04 \x03(\x02\x12\x11\n\timage_std\x18\x05 \x03(\x02\x12\x13\n\x0bimage_token\x18\x06 \x01(\t\x12\x13\n\x0bstart_token\x18\x07 \x01(\t\x12\x11\n\tend_token\x18\x08 \x01(\t\"c\n\x17\x41reaBudgetImageSettings\x12\x12\n\npatch_size\x18\x01 \x01(\r\x12\x1b\n\x13pooling_kernel_size\x18\x02 \x01(\r\x12\x17\n\x0fmax_soft_tokens\x18\x03 \x01(\r\"\x87\x01\n\x1d\x44\x65\x65pseekRowMajorImageSettings\x12\x12\n\nmin_pixels\x18\x01 \x01(\x04\x12\x12\n\nmax_tokens\x18\x02 \x01(\x04\x12#\n\x16max_width_height_ratio\x18\x03 \x01(\x04H\x00\x88\x01\x01\x42\x19\n\x17_max_width_height_ratio\"\x82\x01\n\x11QwenImageSettings\x12\x12\n\nmin_pixels\x18\x01 \x01(\x04\x12\x12\n\nmax_pixels\x18\x02 \x01(\x04\x12\x15\n\rposition_side\x18\x03 \x01(\r\x12\x16\n\x0eimage_token_id\x18\x04 \x01(\r\x12\x16\n\x0evideo_token_id\x18\x05 \x01(\r\"b\n\x11MimoImageSettings\x12\x12\n\nmin_pixels\x18\x01 \x01(\x04\x12\x12\n\nmax_pixels\x18\x02 \x01(\x04\x12\x12\n\nimage_mean\x18\x03 \x03(\x02\x12\x11\n\timage_std\x18\x04 \x03(\x02\"|\n\x06\x45ngram\x12\x11\n\ttoken_map\x18\x01 \x03(\r\x12\x14\n\x0cpad_token_id\x18\x02 \x01(\r\x12\x1d\n\x15\x63ompressed_vocabulary\x18\x03 \x01(\r\x12*\n\x06tables\x18\x04 \x03(\x0b\x32\x1a.flare.runtime.EngramTable\"\xb8\x04\n\x0b\x45ngramTable\x12\r\n\x05layer\x18\x01 \x01(\r\x12\x0c\n\x04rows\x18\x02 \x01(\x04\x12\x17\n\x0f\x65mbedding_width\x18\x03 \x01(\r\x12\x13\n\x0bscale_block\x18\x04 \x01(\r\x12$\n\x07weights\x18\x05 \x01(\x0b\x32\x13.flare.runtime.Span\x12#\n\x06scales\x18\x06 \x01(\x0b\x32\x13.flare.runtime.Span\x12\'\n\x04hash\x18\x07 \x01(\x0b\x32\x19.flare.runtime.EngramHash\x12\x15\n\rweight_buffer\x18\x08 \x01(\t\x12\x14\n\x0cscale_buffer\x18\t \x01(\t\x12\x13\n\x0bhash_buffer\x18\n \x01(\t\x12\x13\n\x0bready_event\x18\x0b \x01(\t\x12\x35\n\x08\x65ncoding\x18\x0c \x01(\x0e\x32#.flare.runtime.EngramTable.Encoding\x12\x16\n\x0erequest_buffer\x18\r \x01(\t\x12\x14\n\x0cglobal_scale\x18\x0e \x01(\x02\x12/\n\x06shards\x18\x0f \x03(\x0b\x32\x1f.flare.runtime.EngramTableShard\x12\x17\n\x0fprefetch_buffer\x18\x10 \x01(\t\"d\n\x08\x45ncoding\x12\x0f\n\x0bUNSPECIFIED\x10\x00\x12\x11\n\rFP8_E4M3_E8M0\x10\x01\x12\x15\n\x11NVFP4_E4M3_GLOBAL\x10\x02\x12\x08\n\x04\x42\x46\x31\x36\x10\x03\x12\x13\n\x0f\x46P8_E4M3_GLOBAL\x10\x04\"\x8c\x01\n\x10\x45ngramTableShard\x12\x0c\n\x04rank\x18\x01 \x01(\r\x12\x11\n\tfirst_row\x18\x02 \x01(\x04\x12\x0c\n\x04rows\x18\x03 \x01(\x04\x12$\n\x07weights\x18\x04 \x01(\x0b\x32\x13.flare.runtime.Span\x12#\n\x06scales\x18\x05 \x01(\x0b\x32\x13.flare.runtime.Span\"\xd1\x01\n\nEngramHash\x12\x30\n\x06method\x18\x01 \x01(\x0e\x32 .flare.runtime.EngramHash.Method\x12\x0e\n\x06orders\x18\x02 \x03(\r\x12\x13\n\x0bmultipliers\x18\x03 \x03(\x04\x12\x0e\n\x06primes\x18\x04 \x03(\x04\x12\x0f\n\x07offsets\x18\x05 \x03(\x04\"K\n\x06Method\x12\x0f\n\x0bUNSPECIFIED\x10\x00\x12\x0e\n\nXOR_MODULO\x10\x01\x12\x12\n\x0e\x45OS_XOR_MODULO\x10\x02\x12\x0c\n\x08IDENTITY\x10\x03\"K\n\x05\x41sset\x12\x0c\n\x04name\x18\x01 \x01(\t\x12$\n\x07payload\x18\x02 \x01(\x0b\x32\x13.flare.runtime.Span\x12\x0e\n\x06sha256\x18\x03 \x01(\t\"\xd3\x04\n\x0b\x42undleIndex\x12\x14\n\x0c\x61rchitecture\x18\x01 \x03(\x05\x12.\n\x0b\x61llocations\x18\x02 \x03(\x0b\x32\x19.flare.runtime.Allocation\x12&\n\x07modules\x18\x03 \x03(\x0b\x32\x15.flare.runtime.Module\x12*\n\tfunctions\x18\x04 \x03(\x0b\x32\x17.flare.runtime.Function\x12)\n\x06graphs\x18\x05 \x03(\x0b\x32\x19.flare.runtime.GraphIndex\x12\x30\n\x0creservations\x18\x06 \x03(\x0b\x32\x1a.flare.runtime.Reservation\x12+\n\texecution\x18\x07 \x01(\x0b\x32\x18.flare.runtime.Execution\x12\'\n\x07\x63ontext\x18\x08 \x01(\x0b\x32\x16.flare.runtime.Context\x12<\n\tresources\x18\t \x03(\x0b\x32).flare.runtime.BundleIndex.ResourcesEntry\x12\x0e\n\x06\x65vents\x18\n \x03(\t\x12*\n\x04roce\x18\x0b \x01(\x0b\x32\x1c.flare.runtime.RoceTransport\x12\x36\n\x0frebuild_weights\x18\x0c \x01(\x0b\x32\x1d.flare.runtime.RebuildWeights\x1a\x45\n\x0eResourcesEntry\x12\x0b\n\x03key\x18\x01 \x01(\t\x12\"\n\x05value\x18\x02 \x01(\x0b\x32\x13.flare.runtime.Span:\x02\x38\x01\"\xf8\x01\n\rRoceTransport\x12\x11\n\tproxy_abi\x18\x01 \x01(\r\x12\r\n\x05world\x18\x02 \x01(\r\x12\x0c\n\x04rank\x18\x03 \x01(\r\x12\x16\n\x0eregion_address\x18\x04 \x01(\x04\x12\x14\n\x0cregion_bytes\x18\x05 \x01(\x04\x12\x18\n\x10\x63ounters_address\x18\x06 \x01(\x04\x12\x16\n\x0e\x63ounters_bytes\x18\x07 \x01(\x04\x12\x12\n\nslot_bytes\x18\x08 \x01(\x04\x12\x12\n\npipe_bytes\x18\t \x01(\x04\x12\x13\n\x0b\x63trl_offset\x18\n \x01(\x04\x12\x14\n\x0cvarlen_bytes\x18\x10 \x01(\x04J\x04\x08\x0b\x10\x10\"\xa9\x01\n\nGraphIndex\x12\x0c\n\x04name\x18\x01 \x01(\t\x12\r\n\x05\x66lags\x18\x02 \x01(\x04\x12\x10\n\x08resource\x18\x03 \x01(\t\x12\x12\n\nnode_count\x18\x04 \x01(\x04\x12\x12\n\nedge_count\x18\x05 \x01(\x04\x12\x11\n\tfunctions\x18\x06 \x03(\x04\x12\x17\n\x0fmin_compute_sms\x18\x07 \x01(\r\x12\x18\n\x10max_cluster_size\x18\x08 \x01(\r\"M\n\nPeerMemory\x12\r\n\x05owner\x18\x01 \x01(\r\x12\x0f\n\x07\x61\x64\x64ress\x18\x02 \x01(\x04\x12\x0e\n\x06nbytes\x18\x03 \x01(\x04\x12\x0f\n\x07readers\x18\x04 \x03(\r\"M\n\x07\x43ontext\x12\r\n\x05\x66lags\x18\x01 \x01(\r\x12\r\n\x05\x63\x61\x63he\x18\x02 \x01(\x05\x12$\n\x06limits\x18\x03 \x03(\x0b\x32\x14.flare.runtime.Limit\"\"\n\x05Limit\x12\n\n\x02id\x18\x01 \x01(\x04\x12\r\n\x05value\x18\x02 \x01(\x04\".\n\x0bReservation\x12\x0f\n\x07\x61\x64\x64ress\x18\x01 \x01(\x04\x12\x0e\n\x06nbytes\x18\x02 \x01(\x04\"8\n\x04Span\x12\x0e\n\x06offset\x18\x01 \x01(\x04\x12\x0e\n\x06nbytes\x18\x02 \x01(\x04\x12\x10\n\x08\x66ilename\x18\x03 \x01(\t\"\xa2\x02\n\nAllocation\x12\x0c\n\x04name\x18\x01 \x01(\t\x12\x0e\n\x06nbytes\x18\x02 \x01(\x04\x12\x11\n\talignment\x18\x03 \x01(\x04\x12\x11\n\x04\x66ile\x18\x04 \x01(\tH\x00\x88\x01\x01\x12\'\n\ndata_spans\x18\x05 \x03(\x0b\x32\x13.flare.runtime.Span\x12.\n\x0brelocations\x18\x06 \x03(\x0b\x32\x19.flare.runtime.Relocation\x12\x14\n\x07\x61\x64\x64ress\x18\x07 \x01(\x04H\x01\x88\x01\x01\x12%\n\x06memory\x18\x08 \x01(\x0e\x32\x15.flare.runtime.Memory\x12%\n\x06sizing\x18\t \x01(\x0b\x32\x15.flare.runtime.SizingB\x07\n\x05_fileB\n\n\x08_address\"\x80\x01\n\x06Sizing\x12)\n\x08\x63\x61pacity\x18\x01 \x01(\x0e\x32\x17.flare.runtime.Capacity\x12\x12\n\nunit_bytes\x18\x02 \x01(\x04\x12\x0f\n\x07maximum\x18\x03 \x01(\x04\x12\x0f\n\x07minimum\x18\x04 \x01(\x04\x12\x15\n\rpin_in_device\x18\x05 \x01(\x08\"L\n\x06Module\x12\x0c\n\x04name\x18\x01 \x01(\t\x12\x0c\n\x04\x66ile\x18\x02 \x01(\t\x12&\n\x07globals\x18\x03 \x03(\x0b\x32\x15.flare.runtime.Global\"f\n\x06Global\x12\x0e\n\x06symbol\x18\x01 \x01(\t\x12\x0c\n\x04\x66ile\x18\x02 \x01(\t\x12\x0e\n\x06nbytes\x18\x03 \x01(\x04\x12.\n\x0brelocations\x18\x04 \x03(\x0b\x32\x19.flare.runtime.Relocation\"y\n\x08\x46unction\x12\x0e\n\x06module\x18\x01 \x01(\t\x12\x0e\n\x06symbol\x18\x02 \x01(\t\x12\x17\n\x0fparameter_sizes\x18\x03 \x03(\x04\x12\x34\n\nattributes\x18\x04 \x03(\x0b\x32 .flare.runtime.FunctionAttribute\".\n\x11\x46unctionAttribute\x12\n\n\x02id\x18\x01 \x01(\x05\x12\r\n\x05value\x18\x02 \x01(\x05\"/\n\tReference\x12\x12\n\nallocation\x18\x01 \x01(\t\x12\x0e\n\x06offset\x18\x02 \x01(\x04\"s\n\nRelocation\x12\x0e\n\x06offset\x18\x01 \x01(\x04\x12(\n\x06target\x18\x02 \x01(\x0b\x32\x18.flare.runtime.Reference\x12+\n\x04kind\x18\x03 \x01(\x0e\x32\x1d.flare.runtime.RelocationKind\"D\n\x04\x42lob\x12\x0c\n\x04\x64\x61ta\x18\x01 \x01(\x0c\x12.\n\x0brelocations\x18\x02 \x03(\x0b\x32\x19.flare.runtime.Relocation\";\n\tAttribute\x12\n\n\x02id\x18\x01 \x01(\x05\x12\"\n\x05value\x18\x02 \x01(\x0b\x32\x13.flare.runtime.Blob\"\xe4\x01\n\x06Kernel\x12\x10\n\x08\x66unction\x18\x01 \x01(\x04\x12\x0c\n\x04grid\x18\x02 \x03(\r\x12\r\n\x05\x62lock\x18\x03 \x03(\r\x12\x0e\n\x06shared\x18\x04 \x01(\r\x12&\n\targuments\x18\x05 \x03(\x0b\x32\x13.flare.runtime.Blob\x12,\n\nattributes\x18\x06 \x03(\x0b\x32\x18.flare.runtime.Attribute\x12\x45\n\x17\x63ooperative_grid_policy\x18\x07 \x01(\x0e\x32$.flare.runtime.CooperativeGridPolicy\"\x8a\x01\n\x06Memset\x12-\n\x0b\x64\x65stination\x18\x01 \x01(\x0b\x32\x18.flare.runtime.Reference\x12\r\n\x05pitch\x18\x02 \x01(\x04\x12\r\n\x05value\x18\x03 \x01(\r\x12\x14\n\x0c\x65lement_size\x18\x04 \x01(\r\x12\r\n\x05width\x18\x05 \x01(\x04\x12\x0e\n\x06height\x18\x06 \x01(\x04\"o\n\x04\x43opy\x12(\n\x06source\x18\x01 \x01(\x0b\x32\x18.flare.runtime.Reference\x12-\n\x0b\x64\x65stination\x18\x02 \x01(\x0b\x32\x18.flare.runtime.Reference\x12\x0e\n\x06nbytes\x18\x03 \x01(\x04\"\x07\n\x05\x45mpty\"\x1a\n\tEventWait\x12\r\n\x05\x65vent\x18\x01 \x01(\t\"m\n\x0f\x42\x61tchMemOpEntry\x12\x11\n\toperation\x18\x01 \x01(\r\x12)\n\x07\x61\x64\x64ress\x18\x02 \x01(\x0b\x32\x18.flare.runtime.Reference\x12\r\n\x05value\x18\x03 \x01(\x04\x12\r\n\x05\x66lags\x18\x04 \x01(\r\"H\n\nBatchMemOp\x12+\n\x03ops\x18\x01 \x03(\x0b\x32\x1e.flare.runtime.BatchMemOpEntry\x12\r\n\x05\x66lags\x18\x02 \x01(\r\"\x94\x02\n\x04Node\x12\'\n\x06kernel\x18\x01 \x01(\x0b\x32\x15.flare.runtime.KernelH\x00\x12\'\n\x06memset\x18\x02 \x01(\x0b\x32\x15.flare.runtime.MemsetH\x00\x12#\n\x04\x63opy\x18\x03 \x01(\x0b\x32\x13.flare.runtime.CopyH\x00\x12%\n\x05\x65mpty\x18\x04 \x01(\x0b\x32\x14.flare.runtime.EmptyH\x00\x12.\n\nevent_wait\x18\x05 \x01(\x0b\x32\x18.flare.runtime.EventWaitH\x00\x12\x31\n\x0c\x62\x61tch_mem_op\x18\x06 \x01(\x0b\x32\x19.flare.runtime.BatchMemOpH\x00\x42\x0b\n\toperation\"9\n\x04\x45\x64ge\x12\x0e\n\x06source\x18\x01 \x01(\x04\x12\x13\n\x0b\x64\x65stination\x18\x02 \x01(\x04\x12\x0c\n\x04\x64\x61ta\x18\x03 \x01(\x0c\"\xaa\x03\n\tExecution\x12\x13\n\x0b\x61\x62i_version\x18\x01 \x01(\r\x12\x12\n\nmax_active\x18\x02 \x01(\x04\x12\x19\n\x11input_frame_bytes\x18\x03 \x01(\x04\x12&\n\x07\x62uffers\x18\x04 \x03(\x0b\x32\x15.flare.runtime.Buffer\x12-\n\x06graphs\x18\x05 \x03(\x0b\x32\x1d.flare.runtime.ExecutionGraph\x12\x31\n\rtuning_graphs\x18\x06 \x03(\x0b\x32\x1a.flare.runtime.TuningGraph\x12!\n\x19\x63ompletion_token_capacity\x18\x07 \x01(\r\x12;\n\x12persistent_workers\x18\x08 \x03(\x0b\x32\x1f.flare.runtime.PersistentWorker\x12\x35\n\x0f\x61sync_transfers\x18\t \x03(\x0b\x32\x1c.flare.runtime.AsyncTransfer\x12\x38\n\x10grammar_delivery\x18\n \x01(\x0b\x32\x1e.flare.runtime.GrammarDelivery\"\xf7\x01\n\x0fGrammarDelivery\x12\x16\n\x0emailbox_buffer\x18\x01 \x01(\t\x12\x1d\n\x15row_mask_index_buffer\x18\x02 \x01(\t\x12\x14\n\x0cmasks_buffer\x18\x03 \x01(\t\x12\x13\n\x0bready_event\x18\x04 \x01(\t\x12\x17\n\x0fmax_packed_rows\x18\x05 \x01(\r\x12\x12\n\nmask_words\x18\x06 \x01(\r\x12\x1d\n\x15\x63ommit_token_capacity\x18\x07 \x01(\r\x12\x1f\n\x12readiness_interval\x18\x08 \x01(\rH\x00\x88\x01\x01\x42\x15\n\x13_readiness_interval\"\xb1\x02\n\rAsyncTransfer\x12\x0c\n\x04name\x18\x01 \x01(\t\x12\x13\n\x0b\x64\x65vice_pool\x18\x02 \x01(\t\x12)\n\x07\x63ontrol\x18\x03 \x01(\x0b\x32\x18.flare.runtime.Reference\x12\x15\n\rcontrol_bytes\x18\x04 \x01(\x04\x12\x34\n\x12\x64\x65vice_completions\x18\x05 \x01(\x0b\x32\x18.flare.runtime.Reference\x12\x18\n\x10\x63ompletion_slots\x18\x06 \x01(\r\x12\x15\n\rring_capacity\x18\x07 \x01(\r\x12\x1b\n\x13max_host_pool_bytes\x18\x08 \x01(\x04\x12\x11\n\talignment\x18\t \x01(\r\x12$\n\x07\x65xtents\x18\n \x03(\x0b\x32\x13.flare.runtime.Span\"\xa9\x01\n\x10PersistentWorker\x12\x17\n\x0fworker_sm_count\x18\x01 \x01(\r\x12\r\n\x05graph\x18\x02 \x01(\t\x12+\n\tstop_flag\x18\x03 \x01(\x0b\x32\x18.flare.runtime.Reference\x12)\n\x07metrics\x18\x04 \x01(\x0b\x32\x18.flare.runtime.Reference\x12\x15\n\rmetrics_count\x18\x05 \x01(\r\"C\n\x0bTuningGraph\x12\x0c\n\x04name\x18\x01 \x01(\t\x12\x0f\n\x07outputs\x18\x02 \x03(\t\x12\x15\n\rstatus_buffer\x18\x03 \x01(\t\"\x82\x01\n\x06\x42uffer\x12\x0c\n\x04name\x18\x01 \x01(\t\x12\x0e\n\x06nbytes\x18\x02 \x01(\x04\x12\r\n\x05\x64type\x18\x03 \x01(\t\x12\r\n\x05shape\x18\x04 \x03(\x04\x12\x0f\n\x07strides\x18\x05 \x03(\x04\x12+\n\treference\x18\x06 \x01(\x0b\x32\x18.flare.runtime.Reference\"\xe7\x04\n\x0e\x45xecutionGraph\x12\x0c\n\x04name\x18\x01 \x01(\t\x12\x0c\n\x04kind\x18\x02 \x01(\t\x12\x15\n\rsampling_mode\x18\x03 \x01(\t\x12\x16\n\x0e\x62\x61tch_capacity\x18\x04 \x01(\x04\x12\x16\n\x0etoken_capacity\x18\x05 \x01(\x04\x12\x33\n\x0einput_bindings\x18\x06 \x03(\x0b\x32\x1b.flare.runtime.InputBinding\x12\x19\n\x0c\x64raft_tokens\x18\x07 \x01(\rH\x00\x88\x01\x01\x12\x1a\n\rverify_tokens\x18\x08 \x01(\rH\x01\x88\x01\x01\x12\x30\n\x0c\x64raft_source\x18\t \x01(\x0e\x32\x1a.flare.runtime.DraftSource\x12 \n\x13speculation_enabled\x18\n \x01(\x08H\x02\x88\x01\x01\x12\x1d\n\x15\x65stimated_duration_ns\x18\x0b \x01(\x04\x12\x18\n\x10prefill_capacity\x18\x0c \x01(\x04\x12\x1d\n\x15packed_token_capacity\x18\r \x01(\x04\x12\x18\n\x10\x63onfidence_width\x18\x0e \x01(\r\x12\x33\n\x0etuned_bindings\x18\x0f \x03(\x0b\x32\x1b.flare.runtime.TunedBinding\x12\x36\n\x0foutput_bindings\x18\x10 \x03(\x0b\x32\x1d.flare.runtime.OutputReadback\x12\x18\n\x10grammar_delivery\x18\x11 \x01(\x08\x42\x0f\n\r_draft_tokensB\x10\n\x0e_verify_tokensB\x16\n\x14_speculation_enabled\"=\n\x0eOutputReadback\x12\x13\n\x0b\x62uffer_name\x18\x01 \x01(\t\x12\x16\n\x0erank_zero_only\x18\x02 \x01(\x08\"H\n\x0cInputBinding\x12\x13\n\x0b\x62uffer_name\x18\x01 \x01(\t\x12\x13\n\x0bhost_offset\x18\x02 \x01(\x04\x12\x0e\n\x06nbytes\x18\x03 \x01(\x04*\xfa\x01\n\x19PreparationParameterScope\x12+\n\'PREPARATION_PARAMETER_SCOPE_UNSPECIFIED\x10\x00\x12*\n&PREPARATION_PARAMETER_SCOPE_DEPLOYMENT\x10\x01\x12\'\n#PREPARATION_PARAMETER_SCOPE_COMBINE\x10\x02\x12-\n)PREPARATION_PARAMETER_SCOPE_TARGET_WEIGHT\x10\x03\x12,\n(PREPARATION_PARAMETER_SCOPE_DRAFT_WEIGHT\x10\x04*\x8e\x01\n\x0bHistoryKind\x12\x17\n\x13HISTORY_UNSPECIFIED\x10\x00\x12\x13\n\x0fPAGED_KEY_VALUE\x10\x01\x12\x10\n\x0cPAGED_LATENT\x10\x02\x12\x12\n\x0eSLIDING_WINDOW\x10\x03\x12\x13\n\x0fRECURRENT_STATE\x10\x04\x12\x16\n\x12\x43ONTINUATION_STATE\x10\x05*\x80\t\n\x0bValueSource\x12\x15\n\x11VALUE_UNSPECIFIED\x10\x00\x12\x0c\n\x08\x43ONSTANT\x10\x01\x12\x10\n\x0cREQUEST_SLOT\x10\x02\x12\x16\n\x12REQUEST_GENERATION\x10\x03\x12\r\n\tLIVE_ROWS\x10\x04\x12\x10\n\x0cQUERY_LENGTH\x10\x05\x12\x12\n\x0eSAMPLE_ENABLED\x10\x06\x12\x10\n\x0cPROMPT_TOKEN\x10\x07\x12\x11\n\rPENDING_TOKEN\x10\x08\x12\x1c\n\x18PROMPT_AND_PENDING_TOKEN\x10\t\x12\x13\n\x0fPROMPT_POSITION\x10\n\x12\x17\n\x13IMAGE_FEATURE_INDEX\x10\x0b\x12\x16\n\x12IMAGE_LEFT_CONTEXT\x10\x0c\x12\x17\n\x13IMAGE_RIGHT_CONTEXT\x10\r\x12\x0e\n\nPAGE_TABLE\x10\x0e\x12\x13\n\x0fLIVE_STATE_ROWS\x10\x0f\x12\x12\n\x0eLIVE_STATE_ROW\x10\x10\x12\x14\n\x10PREFIX_STATE_ROW\x10\x11\x12\x16\n\x12SNAPSHOT_STATE_ROW\x10\x12\x12\x13\n\x0f\x43ONSUMED_TOKENS\x10\x13\x12\x1c\n\x18SNAPSHOT_CONSUMED_TOKENS\x10\x14\x12\x0f\n\x0bPREFILL_ROW\x10\x15\x12\x11\n\rSAMPLING_SEED\x10\x16\x12\x17\n\x13SAMPLING_PARAMETERS\x10\x17\x12\x12\n\x0eSAMPLING_TOP_K\x10\x18\x12\x12\n\x0eMAX_NEW_TOKENS\x10\x19\x12\x11\n\rEOS_TOKEN_IDS\x10\x1a\x12\r\n\tEOS_COUNT\x10\x1b\x12\x14\n\x10PROMPT_HISTOGRAM\x10\x1c\x12\x10\n\x0cGRAMMAR_MASK\x10\x1d\x12\x13\n\x0fGRAMMAR_ENABLED\x10\x1e\x12\x12\n\x0e\x43OPY_TOKEN_IDS\x10\x1f\x12\x14\n\x10\x43OPY_TOKEN_COUNT\x10 \x12\x18\n\x14\x43OPY_CONSUMED_TOKENS\x10!\x12\x13\n\x0f\x43OPY_GENERATION\x10\"\x12\x15\n\x11\x43OPY_GRAMMAR_MASK\x10#\x12\x16\n\x12\x43OPY_GRAMMAR_COUNT\x10$\x12\x10\n\x0cIMAGE_TENSOR\x10%\x12\x16\n\x12IMAGE_FEATURE_SLOT\x10&\x12\x17\n\x13PROMPT_TARGET_TOKEN\x10\'\x12\x1c\n\x18SPECULATIVE_PREFIX_LIMIT\x10(\x12\x1a\n\x16PROMPT_LOOKAHEAD_TOKEN\x10)\x12\x1b\n\x17PROMPT_LOOKAHEAD_LENGTH\x10*\x12\x12\n\x0e\x43ORE_PARAMETER\x10+\x12\x18\n\x14\x44IFFUSION_STEP_INDEX\x10,\x12\x18\n\x14\x44IFFUSION_STEP_COUNT\x10-\x12\x0f\n\x0bIMAGE_WIDTH\x10.\x12\x10\n\x0cIMAGE_HEIGHT\x10/\x12\x10\n\x0cVIDEO_FRAMES\x10\x30\x12\x12\n\x0eLANGUAGE_INDEX\x10\x31\x12\x10\n\x0c\x41UDIO_TENSOR\x10\x32\x12\x16\n\x12\x41UDIO_FEATURE_SLOT\x10\x33\x12\x10\n\x0c\x41UDIO_LENGTH\x10\x34*|\n\rInputIndexing\x12\x18\n\x14INDEXING_UNSPECIFIED\x10\x00\x12\n\n\x06SCALAR\x10\x01\x12\x12\n\x0eSUBMISSION_ROW\x10\x02\x12\x0f\n\x0bREQUEST_ROW\x10\x03\x12\x10\n\x0cPACKED_TOKEN\x10\x04\x12\x0e\n\nACTIVE_ROW\x10\x05*T\n\x0fStateAccessKind\x12\x1c\n\x18STATE_ACCESS_UNSPECIFIED\x10\x00\x12\x08\n\x04READ\x10\x01\x12\t\n\x05WRITE\x10\x02\x12\x0e\n\nREAD_WRITE\x10\x03*\xe0\x02\n\x0eGraphOperation\x12\x1f\n\x1bGRAPH_OPERATION_UNSPECIFIED\x10\x00\x12\x08\n\x04INIT\x10\x01\x12\x0b\n\x07RESTORE\x10\x02\x12\x0c\n\x08SNAPSHOT\x10\x03\x12\x0b\n\x07PREFILL\x10\x04\x12\n\n\x06\x44\x45\x43ODE\x10\x05\x12\n\n\x06RESUME\x10\x06\x12\n\n\x06VISION\x10\x07\x12\x0f\n\x0bSPECULATIVE\x10\x08\x12\t\n\x05MIXED\x10\t\x12\x12\n\x0eSCORED_PREFILL\x10\x0c\x12\x14\n\x10TERMINAL_PREFILL\x10\x0e\x12\x14\n\x10\x44IFFUSION_ENCODE\x10\x0f\x12\x15\n\x11\x44IFFUSION_DENOISE\x10\x10\x12\x14\n\x10\x44IFFUSION_DECODE\x10\x11\x12\x10\n\x0c\x41UDIO_ENCODE\x10\x12\"\x04\x08\n\x10\n\"\x04\x08\x0b\x10\x0b\"\x04\x08\r\x10\r*\x08PROPOSAL*\x0cVERIFICATION*\x12PACKED_SPECULATIVE*\xd4\x01\n\nOutputKind\x12\x1b\n\x17OUTPUT_KIND_UNSPECIFIED\x10\x00\x12\x10\n\x0cIMAGE_RGB_U8\x10\x01\x12\x11\n\rIMAGE_RGBA_U8\x10\x02\x12\x18\n\x14IMAGE_PREVIEW_RGB_U8\x10\x03\x12\x10\n\x0cVIDEO_RGB_U8\x10\x04\x12\x11\n\rAUDIO_PCM_F32\x10\x05\x12\x0f\n\x0bTEXT_TOKENS\x10\x06\x12\x0c\n\x08LOGPROBS\x10\x07\x12\x13\n\x0fPROMPT_LOGPROBS\x10\x08\x12\x11\n\rVIDEO_NV12_U8\x10\t*\xe4\x01\n\x0eToolParserKind\x12\x1b\n\x17TOOL_PARSER_UNSPECIFIED\x10\x00\x12\x0e\n\nQWEN_CODER\x10\x01\x12\x15\n\x11GLM_ARGUMENT_TAGS\x10\x02\x12\x08\n\x04\x44SML\x10\x03\x12\x08\n\x04XTML\x10\x04\x12\x0f\n\x0bMINIMAX_XML\x10\x05\x12\x0e\n\nGEMMA_CALL\x10\x06\x12\x08\n\x04\x41TEM\x10\x07\x12\x0c\n\x08TML_JSON\x10\x08\x12\x0f\n\x0bTAGGED_JSON\x10\t\x12\x17\n\x13\x44\x45LIMITED_ARGS_JSON\x10\n\x12\x17\n\x13HY_V4_ARGUMENT_TAGS\x10\x0b*\xa6\x01\n\x13ReasoningParserKind\x12 \n\x1cREASONING_PARSER_UNSPECIFIED\x10\x00\x12\x0e\n\nTHINK_TAGS\x10\x01\x12\x0e\n\nXTML_THINK\x10\x02\x12\x0c\n\x08MM_THINK\x10\x03\x12\x13\n\x0f\x43HANNEL_THOUGHT\x10\x04\x12\x15\n\x11RECIPIENT_HEADERS\x10\x05\x12\x13\n\x0f\x43ONTENT_HEADERS\x10\x06*\xc3\x03\n\x14ImagePreparationKind\x12!\n\x1dIMAGE_PREPARATION_UNSPECIFIED\x10\x00\x12\x1a\n\x16QWEN_IMAGE_PREPARATION\x10\x01\x12\x1a\n\x16MIMO_IMAGE_PREPARATION\x10\x02\x12\x1e\n\x1a\x44\x45\x45PSEEK_IMAGE_PREPARATION\x10\x03\x12\x1d\n\x19MOONVIT_IMAGE_PREPARATION\x10\x04\x12\x1a\n\x16STEP_IMAGE_PREPARATION\x10\x05\x12\x1b\n\x17RADIO_IMAGE_PREPARATION\x10\x06\x12(\n$DEEPSEEK_ROW_MAJOR_IMAGE_PREPARATION\x10\x07\x12\x19\n\x15GLM_IMAGE_PREPARATION\x10\x08\x12!\n\x1dPATCH_MERGE_IMAGE_PREPARATION\x10\t\x12!\n\x1dPADDED_GRID_IMAGE_PREPARATION\x10\n\x12!\n\x1d\x41REA_BUDGET_IMAGE_PREPARATION\x10\x0b\x12*\n&MAX_SIDE_PATCH_MERGE_IMAGE_PREPARATION\x10\x0c*\xd3\x02\n\x0fImageLayoutKind\x12\x1c\n\x18IMAGE_LAYOUT_UNSPECIFIED\x10\x00\x12\x15\n\x11QWEN_IMAGE_LAYOUT\x10\x01\x12\x15\n\x11MIMO_IMAGE_LAYOUT\x10\x02\x12\x19\n\x15\x44\x45\x45PSEEK_IMAGE_LAYOUT\x10\x03\x12\x18\n\x14MOONVIT_IMAGE_LAYOUT\x10\x04\x12\x15\n\x11STEP_IMAGE_LAYOUT\x10\x05\x12\x16\n\x12RADIO_IMAGE_LAYOUT\x10\x06\x12#\n\x1f\x44\x45\x45PSEEK_ROW_MAJOR_IMAGE_LAYOUT\x10\x07\x12\x14\n\x10GLM_IMAGE_LAYOUT\x10\x08\x12\x1a\n\x16\x42RACKETED_IMAGE_LAYOUT\x10\t\x12\x1c\n\x18\x43LASS_TOKEN_IMAGE_LAYOUT\x10\n\x12\x1b\n\x17ROW_BROKEN_IMAGE_LAYOUT\x10\x0b*x\n\x10VideoFramingKind\x12\x1d\n\x19VIDEO_FRAMING_UNSPECIFIED\x10\x00\x12\x1c\n\x18\x43ONTIGUOUS_VIDEO_FRAMING\x10\x01\x12\'\n#TIMESTAMPED_BRACKETED_VIDEO_FRAMING\x10\x02*e\n\rPromptEncoder\x12\x10\n\x0cPROMPT_JINJA\x10\x00\x12\x0f\n\x0b\x44\x45\x45PSEEK_V4\x10\x01\x12\x10\n\x0c\x44\x45\x45PSEEK_V41\x10\x02\x12\n\n\x06TML_V0\x10\x03\x12\x13\n\x0fPROMPT_RAW_TEXT\x10\x04*B\n\x10TemplateEncoding\x12\x11\n\rTEMPLATE_TEXT\x10\x00\x12\x1b\n\x17TEMPLATE_TOKEN_SEGMENTS\x10\x01*/\n\x06Memory\x12\n\n\x06\x44\x45VICE\x10\x00\x12\x0f\n\x0bMAPPED_HOST\x10\x01\x12\x08\n\x04PEER\x10\x02*9\n\x08\x43\x61pacity\x12\x0e\n\nSTATE_ROWS\x10\x00\x12\x0c\n\x08KV_PAGES\x10\x01\x12\x0f\n\x0b\x44\x45VICE_POOL\x10\x02*-\n\x0eRelocationKind\x12\x0b\n\x07POINTER\x10\x00\x12\x0e\n\nTENSOR_MAP\x10\x01*\x93\x01\n\x15\x43ooperativeGridPolicy\x12\'\n#COOPERATIVE_GRID_POLICY_UNSPECIFIED\x10\x00\x12.\n*COOPERATIVE_GRID_POLICY_CLAMP_LARGEST_AXIS\x10\x01\x12!\n\x1d\x43OOPERATIVE_GRID_POLICY_FIXED\x10\x02*4\n\x0b\x44raftSource\x12\x0c\n\x08NO_DRAFT\x10\x00\x12\x07\n\x03MTP\x10\x01\x12\x0e\n\nCOPY_DRAFT\x10\x02\x62\x06proto3')
+ 
+ _globals = globals()
+ _builder.BuildMessageAndEnumDescriptors(DESCRIPTOR, _globals)
+@@ -54,29 +54,29 @@ if not _descriptor._USE_C_DESCRIPTORS:
+   _globals['_OUTPUTKIND']._serialized_start=21448
+   _globals['_OUTPUTKIND']._serialized_end=21660
+   _globals['_TOOLPARSERKIND']._serialized_start=21663
+-  _globals['_TOOLPARSERKIND']._serialized_end=21866
+-  _globals['_REASONINGPARSERKIND']._serialized_start=21869
+-  _globals['_REASONINGPARSERKIND']._serialized_end=22035
+-  _globals['_IMAGEPREPARATIONKIND']._serialized_start=22038
+-  _globals['_IMAGEPREPARATIONKIND']._serialized_end=22489
+-  _globals['_IMAGELAYOUTKIND']._serialized_start=22492
+-  _globals['_IMAGELAYOUTKIND']._serialized_end=22831
+-  _globals['_VIDEOFRAMINGKIND']._serialized_start=22833
+-  _globals['_VIDEOFRAMINGKIND']._serialized_end=22953
+-  _globals['_PROMPTENCODER']._serialized_start=22955
+-  _globals['_PROMPTENCODER']._serialized_end=23056
+-  _globals['_TEMPLATEENCODING']._serialized_start=23058
+-  _globals['_TEMPLATEENCODING']._serialized_end=23124
+-  _globals['_MEMORY']._serialized_start=23126
+-  _globals['_MEMORY']._serialized_end=23173
+-  _globals['_CAPACITY']._serialized_start=23175
+-  _globals['_CAPACITY']._serialized_end=23232
+-  _globals['_RELOCATIONKIND']._serialized_start=23234
+-  _globals['_RELOCATIONKIND']._serialized_end=23279
+-  _globals['_COOPERATIVEGRIDPOLICY']._serialized_start=23282
+-  _globals['_COOPERATIVEGRIDPOLICY']._serialized_end=23429
+-  _globals['_DRAFTSOURCE']._serialized_start=23431
+-  _globals['_DRAFTSOURCE']._serialized_end=23483
++  _globals['_TOOLPARSERKIND']._serialized_end=21891
++  _globals['_REASONINGPARSERKIND']._serialized_start=21894
++  _globals['_REASONINGPARSERKIND']._serialized_end=22060
++  _globals['_IMAGEPREPARATIONKIND']._serialized_start=22063
++  _globals['_IMAGEPREPARATIONKIND']._serialized_end=22514
++  _globals['_IMAGELAYOUTKIND']._serialized_start=22517
++  _globals['_IMAGELAYOUTKIND']._serialized_end=22856
++  _globals['_VIDEOFRAMINGKIND']._serialized_start=22858
++  _globals['_VIDEOFRAMINGKIND']._serialized_end=22978
++  _globals['_PROMPTENCODER']._serialized_start=22980
++  _globals['_PROMPTENCODER']._serialized_end=23081
++  _globals['_TEMPLATEENCODING']._serialized_start=23083
++  _globals['_TEMPLATEENCODING']._serialized_end=23149
++  _globals['_MEMORY']._serialized_start=23151
++  _globals['_MEMORY']._serialized_end=23198
++  _globals['_CAPACITY']._serialized_start=23200
++  _globals['_CAPACITY']._serialized_end=23257
++  _globals['_RELOCATIONKIND']._serialized_start=23259
++  _globals['_RELOCATIONKIND']._serialized_end=23304
++  _globals['_COOPERATIVEGRIDPOLICY']._serialized_start=23307
++  _globals['_COOPERATIVEGRIDPOLICY']._serialized_end=23454
++  _globals['_DRAFTSOURCE']._serialized_start=23456
++  _globals['_DRAFTSOURCE']._serialized_end=23508
+   _globals['_PROTECTEDINDEX']._serialized_start=38
+   _globals['_PROTECTEDINDEX']._serialized_end=191
+   _globals['_SIGNEDGROUP']._serialized_start=193
+diff --git a/tests/preparation/test_frontend_hy_v4_argument_tags.py b/tests/preparation/test_frontend_hy_v4_argument_tags.py
+new file mode 100644
+index 00000000..213a3238
+--- /dev/null
++++ b/tests/preparation/test_frontend_hy_v4_argument_tags.py
+@@ -0,0 +1,78 @@
++# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
++# SPDX-FileCopyrightText: Copyright (c) 2026 Flare community contributors
++# SPDX-License-Identifier: Apache-2.0
++
++"""Unit tests for HY_V4_ARGUMENT_TAGS frontend contract enum and protobuf export binding."""
++
++from google.protobuf import json_format
++import pytest
++
++from ignition.preparation import contract, frontend, runtime_core_pb2 as p
++
++
++def test_tool_parser_kind_enum_matches_protobuf_and_preserves_glm():
++    assert int(frontend.ToolParserKind.GLM_ARGUMENT_TAGS) == p.GLM_ARGUMENT_TAGS == 2
++    assert int(frontend.ToolParserKind.HY_V4_ARGUMENT_TAGS) == p.HY_V4_ARGUMENT_TAGS == 11
++    assert frontend.HY_V4_TOOL_OPEN == "<tool_calls:opensource>"
++    for member in frontend.ToolParserKind:
++        assert p.ToolParserKind.Value(member.name) == int(member)
++
++
++@pytest.mark.parametrize(
++    "tool_spec",
++    [
++        frontend.ToolParserKind.HY_V4_ARGUMENT_TAGS,
++        p.HY_V4_ARGUMENT_TAGS,
++        "HY_V4_ARGUMENT_TAGS",
++        11,
++    ],
++)
++def test_hy_v4_argument_tags_contract_round_trip_and_terminal_marker(tool_spec):
++    fc_dict = contract.frontend(
++        tools=tool_spec,
++        reasoning_open="<think:opensource>",
++        reasoning_close="</think:opensource>",
++        terminal_markers=(frontend.HY_V4_TOOL_OPEN,),
++        assistant_marker="<｜hy_start:opensource｜>assistant<｜hy_middle:opensource｜>",
++        message_end_markers=("<｜hy_end:opensource｜>",),
++        prefix_boundary=contract.prefix_boundary(["system"]),
++    )
++    assert fc_dict["tools"]["kind"] == p.HY_V4_ARGUMENT_TAGS
++    assert fc_dict["reasoning"]["open"] == "<think:opensource>"
++    assert fc_dict["reasoning"]["close"] == "</think:opensource>"
++    assert fc_dict["reasoning"]["terminal_markers"] == ["<tool_calls:opensource>"]
++
++    fc_proto = json_format.ParseDict(fc_dict, p.FrontendContract())
++    fc_decoded = p.FrontendContract()
++    fc_decoded.ParseFromString(fc_proto.SerializeToString())
++    assert fc_decoded.tools.kind == p.HY_V4_ARGUMENT_TAGS
++    assert fc_decoded.tools.open == ""
++    assert fc_decoded.tools.close == ""
++    assert fc_decoded.tools.args_marker == ""
++    assert fc_decoded.tools.call_id_marker == ""
++    assert list(fc_decoded.reasoning.terminal_markers) == ["<tool_calls:opensource>"]
++
++
++def test_hy_v4_argument_tags_rejects_custom_delimiters_and_keeps_glm_intact():
++    base = dict(
++        assistant_marker="<｜hy_start:opensource｜>assistant<｜hy_middle:opensource｜>",
++        message_end_markers=("<｜hy_end:opensource｜>",),
++        prefix_boundary=None,
++    )
++    for kwargs in (
++        dict(tools=p.HY_V4_ARGUMENT_TAGS, tool_open="<tool_calls:opensource>"),
++        dict(tools=p.HY_V4_ARGUMENT_TAGS, tool_close="</tool_calls:opensource>"),
++        dict(tools=p.HY_V4_ARGUMENT_TAGS, args_marker="<arg_key:opensource>"),
++        dict(tools=p.HY_V4_ARGUMENT_TAGS, call_id_marker="<id>"),
++    ):
++        with pytest.raises(ValueError):
++            contract.frontend(**base, **kwargs)
++
++    glm_dict = contract.frontend(
++        tools=frontend.ToolParserKind.GLM_ARGUMENT_TAGS,
++        terminal_markers=("<tool_call>",),
++        **base,
++    )
++    glm_proto = json_format.ParseDict(glm_dict, p.FrontendContract())
++    assert glm_proto.tools.kind == p.GLM_ARGUMENT_TAGS
++    assert list(glm_proto.reasoning.terminal_markers) == ["<tool_call>"]

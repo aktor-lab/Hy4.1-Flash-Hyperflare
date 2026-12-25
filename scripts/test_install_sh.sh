@@ -35,9 +35,10 @@ for script in install.sh recipes/start-*.sh; do
   test_case "$script executable" test -x "$script"
 done
 capture ./install.sh --help
-for needle in '--memory-limit' '--kv-cache-limit' '--prefix-cache-disk' \
-    '--prefix-cache-memory' '--skip-checksums' 'CC >= 12.0' 'local NVMe' 'HDD' 'NAS' \
-    'aktor-lab/Hy4.1-Flash-EXL3-4.0bpw' 'tencent/Hy4.1-flash'; do
+for needle in '--memory-limit' '--kv-cache-limit' '--embedding-table-cache-size' \
+    '--prefix-cache-disk' '--prefix-cache-memory' '--skip-checksums' 'CC >= 12.0' \
+    'local NVMe' 'HDD' 'NAS' 'aktor-lab/Hy4.1-Flash-EXL3-4.0bpw' 'tencent/Hy4.1-flash' \
+    'NVIDIA/hyperflare-inference' 'local-inference-lab/hyperflare-blackwell-recipes'; do
   test_case "help $needle" ok "$needle"
 done
 
@@ -56,25 +57,70 @@ printf '%s\n' '#!/usr/bin/env bash
 set -eu
 case ${0##*/} in
   nvcc) echo "Cuda compilation tools, release ${TEST_CUDA:-13.0}" ;;
-  nvidia-smi) echo "NVIDIA RTX PRO 6000 Blackwell Workstation Edition, 97887, 12.0" ;;
-  uname) echo x86_64 ;;
+  nvidia-smi) echo "${TEST_GPU_ROW:-NVIDIA RTX PRO 6000 Blackwell Workstation Edition, 97887, 12.0}" ;;
+  uname) echo "${TEST_ARCH:-x86_64}" ;;
   df) echo "mock 0 0 230686720 0% /" ;;
   git)
+    printf "%s\n" "$*" >> "$HOME/git_calls.log"
     case "$1" in
       clone)
-        dst=${!#}
+        url=$2
+        dst=$3
+        mkdir -p "$dst"
         if [[ $dst == */hyperflare-recipes ]]; then
+          [[ $url == "https://github.com/local-inference-lab/hyperflare-blackwell-recipes.git" ]] || exit 85
           mkdir -p "$dst/hyperflare_recipes/recipes/hy41_flash"
           touch "$dst/hyperflare_recipes/recipes/hy41_flash/recipe.py"
+          printf "%s\n" "recipes" > "$dst/.mock_kind"
         else
+          [[ $url == "https://github.com/NVIDIA/hyperflare-inference.git" ]] || exit 86
           mkdir -p "$dst/ignition/preparation"
           echo HY_V4_ARGUMENT_TAGS > "$dst/ignition/preparation/runtime_core_pb2.py"
+          printf "%s\n" "runtime" > "$dst/.mock_kind"
         fi ;;
       -C)
-        case "$3" in
-          branch) echo feat/hy41-flash-exl3 ;;
-          rev-parse) echo "${TEST_RUNTIME:-8d91a136}" ;;
-          checkout|merge-base) true ;;
+        dir=$2
+        sub=$3
+        kind=$(cat "$dir/.mock_kind" 2>/dev/null || echo unknown)
+        case "$sub" in
+          checkout) true ;;
+          apply)
+            patch_arg=${!#}
+            printf "%s\n" "${patch_arg##*/}" >> "$dir/.applied_patches" ;;
+          write-tree)
+            if [[ $kind == recipes ]]; then
+              if [[ -n ${TEST_RECIPES_WRITE_TREE:-} ]]; then
+                echo "$TEST_RECIPES_WRITE_TREE"
+              elif grep -qx "recipes-spark.patch" "$dir/.applied_patches" 2>/dev/null; then
+                echo "7effe6562ee6c887ec80891920b1badbca58e3e8"
+              else
+                echo "6bc4c354af98c6bf2fc45f904bba04ec05d50b92"
+              fi
+            else
+              echo "${TEST_RUNTIME_WRITE_TREE:-2a7319eae2fc1818620746647c99707cf517172d}"
+            fi ;;
+          -c)
+            # git -C <dir> -c user.name=... -c user.email=... commit ...
+            if [[ $kind == recipes ]]; then
+              if grep -qx "recipes-spark.patch" "$dir/.applied_patches" 2>/dev/null; then
+                echo "7effe6562ee6c887ec80891920b1badbca58e3e8" > "$dir/.head_tree"
+              else
+                echo "6bc4c354af98c6bf2fc45f904bba04ec05d50b92" > "$dir/.head_tree"
+              fi
+            else
+              echo "2a7319eae2fc1818620746647c99707cf517172d" > "$dir/.head_tree"
+            fi ;;
+          rev-parse)
+            arg=$4
+            if [[ $arg == "HEAD^{tree}" ]]; then
+              if [[ $kind == recipes ]]; then
+                echo "${TEST_RECIPES_TREE:-$(cat "$dir/.head_tree")}"
+              else
+                echo "${TEST_RUNTIME_TREE:-$(cat "$dir/.head_tree")}"
+              fi
+            else
+              echo "deadbeef00000000000000000000000000000000"
+            fi ;;
           *) exit 88 ;;
         esac ;;
       *) exit 88 ;;
@@ -121,7 +167,9 @@ for needle in 'CC >= 12.0' 'local NVMe' 'HDD' 'NAS' 'Prefix cache disk:' 'Memory
 done
 mock "$spark" aarch64 250 --check
 test_case 'check Spark' ok 'Preflight passed'
-test_case 'check Spark default reserve' ok 'Memory limit: -16G'
+test_case 'check Spark default reserve -10G' ok 'Memory limit: -10G'
+test_case 'check Spark default kv-cache-limit auto' ok 'kv-cache-limit auto'
+test_case 'check Spark default embedding cache 512M' ok 'Embedding table cache: 512M'
 mock "$pro" x86_64 219 --check
 test_case 'low disk' rejected '220 GiB'
 test_case 'low disk NVMe warning' rejected 'local NVMe'
@@ -142,7 +190,15 @@ test_case 'test variables cannot bypass installation checks' rejected 'Mocks are
 
 for gpu in pro6000 spark; do
   capture ./install.sh --gpu "$gpu" --dry-run --dir "$tmp/not created"
-  for needle in "$gpu" 'feat/hy41-flash-exl3' '01dd5807' '8d91a136' \
+  for needle in "$gpu" \
+      'https://github.com/NVIDIA/hyperflare-inference.git' \
+      'bdf5b56842e610a28c72d32d6b3b3f5afd42b9be' \
+      '01-engine-hy-v4-parser.patch' \
+      '02-engine-budget.patch' \
+      '03-engine-lock.patch' \
+      '2a7319eae2fc1818620746647c99707cf517172d' \
+      'https://github.com/local-inference-lab/hyperflare-blackwell-recipes.git' \
+      '50f7e6aa9b6c5182331c9f6e1479623bb8222491' \
       'hf download aktor-lab/Hy4.1-Flash-EXL3-4.0bpw' \
       'hf download tencent/Hy4.1-flash --revision e08355106a4203e212bc512c809912a28d2509ff' \
       '--include model-00001-of-00132.safetensors' \
@@ -153,17 +209,33 @@ for gpu in pro6000 spark; do
       '--gpus 0' '--engram-storage disk' \
       '--kv-cache-dtype fp8' '--speculative-method dfly21' '--mtp-draft-tokens 3' \
       'HY_V4_ARGUMENT_TAGS wire-11' 'SigLIP2 enabled' 'flare run <EXPORTED_CORE_DIR>' \
-      '--embedding-table-storage disk' '--kv-cache-limit memory' '--prefix-cache-disk' \
+      '--embedding-table-storage disk' '--prefix-cache-disk' \
       'Prefix cache disk:' 'Memory limit:' 'CC >= 12.0' 'local NVMe' 'HDD' 'NAS'; do
     test_case "$gpu $needle" ok "$needle"
   done
+  test_case "$gpu no private recipes repo" absent 'aktor-lab/hyperflare-recipes'
+  test_case "$gpu no private recipes branch" absent 'feat/hy41-flash-exl3'
   test_case "$gpu vision" absent '--no-vision'
   test_case "$gpu adaptive" absent '--no-mtp-adaptive-verification'
+  test_case "$gpu no --context flag" absent '--context'
+  test_case "$gpu no --mtp-adaptive-verification flag" absent '--mtp-adaptive-verification'
   test_case "$gpu no filesystem changes" test ! -e "$tmp/not created"
   if [[ $gpu == spark ]]; then
-    test_case 'spark default memory reserve' ok '--memory-limit -16G'
+    test_case 'spark arch recipe patch' ok 'recipes-spark.patch'
+    test_case 'spark arch recipe tree' ok '7effe6562ee6c887ec80891920b1badbca58e3e8'
+    test_case 'spark omits rtx patch' absent 'recipes-rtx.patch'
+    test_case 'spark default memory reserve -10G' ok '--memory-limit -10G'
+    test_case 'spark default kv-cache-limit auto' ok '--kv-cache-limit auto'
+    test_case 'spark default embedding cache 512M' ok '--embedding-table-cache-size 512M'
+    test_case 'spark default forbids -12G' absent '-12G'
+    test_case 'spark default forbids -16G' absent '-16G'
   else
+    test_case 'pro6000 arch recipe patch' ok 'recipes-rtx.patch'
+    test_case 'pro6000 arch recipe tree' ok '6bc4c354af98c6bf2fc45f904bba04ec05d50b92'
+    test_case 'pro6000 omits spark patch' absent 'recipes-spark.patch'
+    test_case 'pro6000 default kv-cache-limit memory' ok '--kv-cache-limit memory'
     test_case 'pro6000 no forced memory limit' absent '--memory-limit'
+    test_case 'pro6000 no forced embedding cache size' absent '--embedding-table-cache-size'
   fi
 done
 capture ./install.sh --gpu pro6000 --dry-run --skip-checksums
@@ -174,23 +246,33 @@ test_case 'detect PRO 6000' ok '| pro6000 |'
 test_case 'detect PRO 6000 no forced memory limit' absent '--memory-limit'
 mock "$spark" aarch64 0 --dry-run
 test_case 'detect Spark' ok '| spark |'
-test_case 'detect Spark default reserve' ok '--memory-limit -16G'
+test_case 'detect Spark default reserve -10G' ok '--memory-limit -10G'
+test_case 'detect Spark default kv-cache-limit auto' ok '--kv-cache-limit auto'
+test_case 'detect Spark default embedding cache 512M' ok '--embedding-table-cache-size 512M'
+test_case 'detect Spark forbids --context' absent '--context'
+test_case 'detect Spark forbids --mtp-adaptive-verification' absent '--mtp-adaptive-verification'
+test_case 'detect Spark forbids -12G' absent '-12G'
 mock 'RTX 4090,24564,8.9' x86_64 300 --dry-run
 test_case 'reject 4090 in dry-run' rejected '78.97 GiB'
 mock 'RTX 5090,32607,12.0' x86_64 300 --dry-run --gpu pro6000
 test_case 'explicit profile cannot bypass mocked VRAM' rejected '78.97 GiB'
-capture recipes/start-dgx-spark-tp1.sh --dry-run --memory-limit -12G
-test_case 'Spark reserve override -12G' ok '--memory-limit -12G'
-test_case 'Spark reserve override replaces default' absent '--memory-limit -16G'
-capture recipes/start-dgx-spark-tp1.sh --dry-run --drafter off --memory-limit 96G --context 262144
-test_case 'Spark wrapper' ok '| spark |'
+capture recipes/start-dgx-spark-tp1.sh --dry-run
+test_case 'Spark wrapper default reserve -10G' ok '--memory-limit -10G'
+test_case 'Spark wrapper default kv auto' ok '--kv-cache-limit auto'
+test_case 'Spark wrapper default embedding cache 512M' ok '--embedding-table-cache-size 512M'
+test_case 'Spark wrapper forbids --context' absent '--context'
+test_case 'Spark wrapper forbids --mtp-adaptive-verification' absent '--mtp-adaptive-verification'
+test_case 'Spark wrapper forbids -12G' absent '-12G'
+capture recipes/start-dgx-spark-tp1.sh --dry-run --drafter off --memory-limit 96G --context 262144 --embedding-table-cache-size 0
+test_case 'Spark wrapper overrides' ok '| spark |'
 test_case 'no drafter' ok '--no-mtp'
 test_case 'no draft flags' absent '--mtp-draft-tokens'
 test_case 'budget override' ok '--memory-limit 96G'
-test_case 'context override' ok '--kv-cache-limit 262144'
+test_case 'context override maps to kv-cache-limit' ok '--kv-cache-limit 262144'
+test_case 'embedding-table-cache-size 0 accepted' ok '--embedding-table-cache-size 0'
 capture recipes/start-rtx-pro-6000.sh --dry-run --device 2 --host localhost --port 8888 \
   --max-concurrency 4 --two-stage-lm-head --memory-limit -16G --kv-cache-limit 524288 \
-  --prefix-cache-memory 16G
+  --prefix-cache-memory 16G --embedding-table-cache-size 1G
 test_case 'RTX wrapper' ok '| pro6000 |'
 test_case 'two-stage' ok '--two-stage-lm-head'
 test_case 'device and binding' ok '--gpus 2 --host localhost --port 8888'
@@ -198,6 +280,7 @@ test_case 'concurrency' ok '--max-concurrency 4'
 test_case 'reserve' ok '--memory-limit -16G'
 test_case 'explicit kv-cache-limit integer' ok '--kv-cache-limit 524288'
 test_case 'prefix cache memory tier' ok '--prefix-cache-memory 16G'
+test_case 'explicit embedding cache size 1G' ok '--embedding-table-cache-size 1G'
 capture ./install.sh --gpu pro6000 --dry-run --kv-cache-limit auto --prefix-cache-disk off
 test_case 'explicit kv-cache-limit mode' ok '--kv-cache-limit auto'
 test_case 'prefix cache disk off summary' ok 'Prefix cache disk: off'
@@ -206,6 +289,10 @@ capture ./install.sh --gpu pro6000 --dry-run --kv-cache-limit bogus
 test_case 'invalid kv-cache-limit rejected' rejected 'Invalid --kv-cache-limit'
 capture ./install.sh --gpu pro6000 --dry-run --kv-cache-limit 0
 test_case 'zero kv-cache-limit rejected' rejected 'Invalid --kv-cache-limit'
+capture ./install.sh --gpu pro6000 --dry-run --embedding-table-cache-size -512M
+test_case 'negative embedding-table-cache-size rejected' rejected 'Invalid --embedding-table-cache-size'
+capture ./install.sh --gpu pro6000 --dry-run --embedding-table-cache-size bogus
+test_case 'bogus embedding-table-cache-size rejected' rejected 'Invalid --embedding-table-cache-size'
 capture ./install.sh --gpu pro6000 --dry-run --prefix-cache-memory -16G
 test_case 'negative prefix-cache-memory rejected' rejected 'Invalid --prefix-cache-memory'
 for fmt in fp8 bf16; do
@@ -226,13 +313,14 @@ test_case 'missing argument' rejected 'Missing value'
 capture ./install.sh --typo
 test_case 'unknown flag' rejected 'Unknown option'
 
-# Build a temp repo copy with a small mock ENGINE_PIN.json (real SHA-256 and
-# byte sizes for small mock shards) so real checksum verification runs
-# end-to-end without any bypass env vars.
-mkdir -p "$tmp/repo/scripts" "$tmp/quant_direct" "$tmp/quant_legacy" \
+# Build a temp repo copy with bundled patches + small mock ENGINE_PIN.json (real
+# SHA-256 and byte sizes for small mock shards) so real patch SHA-256 and
+# checkpoint checksum verification run end-to-end without any bypass env vars.
+mkdir -p "$tmp/repo/scripts" "$tmp/repo/patches" "$tmp/quant_direct" "$tmp/quant_legacy" \
   "$tmp/engram_good" "$tmp/engram_bad_digest" "$tmp/core"
 cp "$repo_root/install.sh" "$tmp/repo/install.sh"
 cp "$repo_root/scripts/check_checkpoint.py" "$tmp/repo/scripts/check_checkpoint.py"
+cp "$repo_root/patches/"* "$tmp/repo/patches/"
 chmod +x "$tmp/repo/install.sh"
 
 python3 -c '
@@ -247,7 +335,6 @@ engram_bad = tmp / "engram_bad_digest"
 quant_direct = tmp / "quant_direct"
 quant_legacy = tmp / "quant_legacy"
 
-engram_payloads = {}
 for idx, spec in enumerate(pin["model"]["engram"]["upstream_shards"]):
     fname = spec["filename"]
     data = (f"MOCK-ENGRAM-SHARD-{idx}-{fname}\n" * 64).encode("utf-8")
@@ -257,7 +344,6 @@ for idx, spec in enumerate(pin["model"]["engram"]["upstream_shards"]):
     (engram_bad / fname).write_bytes(bytes(bad) if idx == 0 else data)
     spec["size_bytes"] = len(data)
     spec["sha256"] = hashlib.sha256(data).hexdigest()
-    engram_payloads[fname] = data
 
 (tmp / "repo" / "ENGINE_PIN.json").write_text(json.dumps(pin, indent=2) + "\n", encoding="utf-8")
 
@@ -400,15 +486,28 @@ p.write_text(json.dumps(idx))
 capture python3 scripts/check_checkpoint.py "$tmp/case_bad_engram_map" dfly6 --link-engram --pin "$mock_pin"
 test_case 'unsafe Engram path in weight_map rejected' rejected 'unexpected or unsafe Engram path'
 
-# End-to-end mock install.sh runs using the temp repo copy with real checksum verification.
+# End-to-end mock install.sh run (RTX PRO 6000) with real patch SHA-256 + tree checks + checksum verification.
 work="$tmp/work space"
-rm -f "$tmp/hf_calls.log"
+rm -f "$tmp/hf_calls.log" "$tmp/git_calls.log"
 capture "$tmp/repo/install.sh" --dir "$work"
-test_case 'simulated full export and serve' ok "served run $tmp/core"
+test_case 'simulated full export and serve (pro6000)' ok "served run $tmp/core"
 test_case 'selected device and storage' ok '--gpus 0 --engram-storage disk'
-test_case 'simulated serves kv-cache-limit memory' ok '--kv-cache-limit memory'
-test_case 'simulated serves prefix-cache-disk' ok "--prefix-cache-disk $work/prefix_cache"
-test_case 'simulated creates prefix_cache dir' test -d "$work/prefix_cache"
+test_case 'simulated pro6000 serves kv-cache-limit memory' ok '--kv-cache-limit memory'
+test_case 'simulated pro6000 serves prefix-cache-disk' ok "--prefix-cache-disk $work/prefix_cache"
+test_case 'simulated pro6000 creates prefix_cache dir' test -d "$work/prefix_cache"
+test_case 'simulated pro6000 applies public bases + rtx patch + 3 engine patches' python3 -c '
+import pathlib, sys
+calls = pathlib.Path(sys.argv[1]).read_text().splitlines()
+joined = "\n".join(calls)
+assert "clone https://github.com/local-inference-lab/hyperflare-blackwell-recipes.git" in joined, joined
+assert "checkout --detach 50f7e6aa9b6c5182331c9f6e1479623bb8222491" in joined, joined
+assert "recipes-rtx.patch" in joined and "recipes-spark.patch" not in joined, joined
+assert "clone https://github.com/NVIDIA/hyperflare-inference.git" in joined, joined
+assert "checkout --detach bdf5b56842e610a28c72d32d6b3b3f5afd42b9be" in joined, joined
+for p in ("01-engine-hy-v4-parser.patch", "02-engine-budget.patch", "03-engine-lock.patch"):
+    assert p in joined, (p, joined)
+assert joined.count("write-tree") == 2, joined
+' "$tmp/git_calls.log"
 test_case 'simulated invokes both hf downloads (quant + upstream engram)' python3 -c '
 import pathlib, sys
 lines = pathlib.Path(sys.argv[1]).read_text().splitlines()
@@ -433,6 +532,51 @@ assert cfg["paths"]["core_cache"] == sys.argv[2], cfg
 assert cfg["paths"]["prefix_cache"] == sys.argv[3], cfg
 ' "$work/cores/export-config.toml" "$work/cores" "$work/prefix_cache"
 test_case 'model file never passed to flare' absent "served run $work/weights"
+
+# End-to-end mock install.sh run (DGX Spark GB10, aarch64) verifying exact Spark flags & recipe patch.
+work_spark="$tmp/work_spark"
+rm -f "$tmp/hf_calls.log" "$tmp/git_calls.log"
+capture env TEST_GPU_ROW="NVIDIA GB10, 124610, 12.1" TEST_ARCH=aarch64 \
+  "$tmp/repo/install.sh" --dir "$work_spark"
+test_case 'simulated full export and serve (spark)' ok "served run $tmp/core"
+test_case 'simulated spark serves --embedding-table-storage disk' ok '--embedding-table-storage disk'
+test_case 'simulated spark serves --embedding-table-cache-size 512M' ok '--embedding-table-cache-size 512M'
+test_case 'simulated spark serves --kv-cache-limit auto' ok '--kv-cache-limit auto'
+test_case 'simulated spark serves --memory-limit -10G' ok '--memory-limit -10G'
+test_case 'simulated spark serves --mtp-draft-tokens 3' ok '--mtp-draft-tokens 3'
+test_case 'simulated spark forbids --context' absent '--context'
+test_case 'simulated spark forbids --mtp-adaptive-verification' absent '--mtp-adaptive-verification'
+test_case 'simulated spark forbids -12G' absent '-12G'
+test_case 'simulated spark applies recipes-spark.patch + 3 engine patches' python3 -c '
+import pathlib, sys
+joined = pathlib.Path(sys.argv[1]).read_text()
+assert "recipes-spark.patch" in joined and "recipes-rtx.patch" not in joined, joined
+for p in ("01-engine-hy-v4-parser.patch", "02-engine-budget.patch", "03-engine-lock.patch"):
+    assert p in joined, (p, joined)
+' "$tmp/git_calls.log"
+
+# Tampered patch MUST be rejected by SHA-256 verification before git apply.
+cp -r "$tmp/repo" "$tmp/repo_tampered_recipe"
+printf '\n# tampered\n' >> "$tmp/repo_tampered_recipe/patches/recipes-rtx.patch"
+capture "$tmp/repo_tampered_recipe/install.sh" --dir "$tmp/work_tampered_recipe" --export-only
+test_case 'tampered recipe patch rejected' rejected 'Patch SHA-256 mismatch'
+
+cp -r "$tmp/repo" "$tmp/repo_tampered_engine"
+printf '\n# tampered\n' >> "$tmp/repo_tampered_engine/patches/02-engine-budget.patch"
+capture "$tmp/repo_tampered_engine/install.sh" --dir "$tmp/work_tampered_engine" --export-only
+test_case 'tampered engine patch rejected' rejected 'Patch SHA-256 mismatch'
+
+# Mismatched git write-tree MUST be rejected on fresh clone.
+capture env TEST_RECIPES_WRITE_TREE=badtree "$tmp/repo/install.sh" --dir "$tmp/work_bad_rec_tree" --export-only
+test_case 'mismatched recipes write-tree rejected' rejected 'Recipes write-tree mismatch'
+capture env TEST_RUNTIME_WRITE_TREE=badtree "$tmp/repo/install.sh" --dir "$tmp/work_bad_eng_tree" --export-only
+test_case 'mismatched runtime write-tree rejected' rejected 'Runtime write-tree mismatch'
+
+# Mismatched HEAD^{tree} on existing checkout MUST be rejected (e.g. wrong arch or unpatched).
+capture env TEST_RECIPES_TREE=wrongtree "$tmp/repo/install.sh" --dir "$work" --export-only
+test_case 'stale recipes tree rejected' rejected 'Expected recipes tree 6bc4c354af98c6bf2fc45f904bba04ec05d50b92'
+capture env TEST_RUNTIME_TREE=wrongtree "$tmp/repo/install.sh" --dir "$work" --export-only
+test_case 'stale runtime tree rejected' rejected 'Expected runtime tree 2a7319eae2fc1818620746647c99707cf517172d'
 
 # Legacy alias end-to-end run through install.sh.
 work_legacy="$tmp/work_legacy"
@@ -463,8 +607,6 @@ assert "prefix_cache" not in cfg["paths"], cfg
 capture "$tmp/repo/install.sh" --dir "$work" --export-only --drafter off
 test_case 'simulated export only' ok 'Export complete'
 test_case 'no serving after export only' absent 'served run'
-capture env TEST_RUNTIME=bad "$tmp/repo/install.sh" --dir "$work"
-test_case 'stale runtime' rejected 'Expected runtime 8d91a136'
 capture env TEST_BAD_EXPORT=1 "$tmp/repo/install.sh" --dir "$work"
 test_case 'missing export receipt' rejected 'Missing exported core'
 capture "$tmp/repo/install.sh" --dir "$work" --drafter fp8

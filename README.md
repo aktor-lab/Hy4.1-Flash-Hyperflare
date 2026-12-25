@@ -14,7 +14,7 @@
 
 Serve [Tencent Hy4.1-flash](https://huggingface.co/tencent/Hy4.1-flash) on one RTX PRO 6000 Blackwell or DGX Spark GB10. Candidate B keeps the language backbone, DFly2.1 drafter and SigLIP2 vision encoder in **78.97 GiB**. The four BF16 Engram tables stream from NVMe, leaving room for FP8 MLA KV at up to **1,048,576 tokens**.
 
-The checkpoint, recipe branch and runtime commit require staging access. Final public pins and live performance are pending. [Engine metadata](ENGINE_PIN.json) records exactly which versions and results this kit describes.
+The installer builds directly from the two public upstream repositories ([NVIDIA/hyperflare-inference](https://github.com/NVIDIA/hyperflare-inference) and [local-inference-lab/hyperflare-blackwell-recipes](https://github.com/local-inference-lab/hyperflare-blackwell-recipes)) plus the verified SHA-256 and `git write-tree` pinned patches bundled under [patches/](patches/install-pins.json). [Engine metadata](ENGINE_PIN.json) records the exact public bases, patch digests, reconstructed tree hashes and RC1 qualification receipts for both GPUs.
 
 > [!IMPORTANT]
 > **Blackwell-Only & Local NVMe Check (run before downloading ~212 GB)**
@@ -31,14 +31,14 @@ From this checkout, preview either profile on a CPU-only machine.
 ./install.sh --dry-run --gpu spark
 ```
 
-On the target host, use Linux with CUDA Toolkit 13.0+, Git, Python 3, `uv` with Python 3.12, Rust `cargo`, the `hf` CLI and at least 220 GiB free on a local NVMe SSD. Allow extra space for the build, exported core and disk prefix cache. With access to the staging artifacts, run the preflight check first, then launch the installer.
+On the target host, use Linux with CUDA Toolkit 13.0+, Git, Python 3, `uv` with Python 3.12, Rust `cargo`, the `hf` CLI and at least 220 GiB free on a local NVMe SSD. Allow extra space for the build, exported core and disk prefix cache. Run the preflight check first, then launch the installer.
 
 ```bash
 ./install.sh --check
 ./install.sh
 ```
 
-The installer checks the GPU, builds the staged engine, downloads the 11 consolidated EXL3+DFly6 shards (~85 GB / 84.98 GB) from [Candidate B](https://huggingface.co/aktor-lab/Hy4.1-Flash-EXL3-4.0bpw) plus the four unmodified BF16 Engram shards (~127 GB / 118.02 GiB) directly from [tencent/Hy4.1-flash](https://huggingface.co/tencent/Hy4.1-flash) at pinned revision `e08355106a4203e212bc512c809912a28d2509ff`, verifies SHA-256 checksums, exports the core and starts an OpenAI-compatible endpoint at `http://127.0.0.1:8000/v1`. Use `--dir` to select a local NVMe workspace, `--export-only` to stop before serving, or `--skip-checksums` to skip hashing on repeat runs. It leaves drivers and CUDA untouched.
+The installer checks the GPU, clones the public upstream engine and recipes bases, verifies each bundled patch digest and reconstructed `git write-tree`, builds the engine, downloads the 11 consolidated EXL3+DFly6 shards (~85 GB / 84.98 GB) from [Candidate B](https://huggingface.co/aktor-lab/Hy4.1-Flash-EXL3-4.0bpw) plus the four unmodified BF16 Engram shards (~127 GB / 118.02 GiB) directly from [tencent/Hy4.1-flash](https://huggingface.co/tencent/Hy4.1-flash) at pinned revision `e08355106a4203e212bc512c809912a28d2509ff`, verifies SHA-256 checksums, exports the core and starts an OpenAI-compatible endpoint at `http://127.0.0.1:8000/v1`. Use `--dir` to select a local NVMe workspace, `--export-only` to stop before serving, or `--skip-checksums` to skip hashing on repeat runs. It leaves drivers and CUDA untouched.
 
 ### Weight download and upstream Engram sourcing
 
@@ -60,24 +60,24 @@ python3 scripts/check_checkpoint.py "$model" dfly6 \
 
 Hyperflare resolves whichever shard filenames `model.safetensors.index.json` lists. If an index maps Engram tensors directly to `model-00*-of-00132.safetensors`, zero symlinks are created; if an index references legacy `ngram_bf16_0X_model-00*-of-00132.safetensors` names, `check_checkpoint.py --link-engram` creates deterministic relative symlinks automatically before verifying `SHA256SUMS.txt` (when present) and all four pinned upstream Engram digests from [ENGINE_PIN.json](ENGINE_PIN.json).
 
-| Profile | Memory | Default Reserve | Launch |
+| Profile | Memory | Default Reserve & KV | Launch |
 | --- | --- | --- | --- |
-| RTX PRO 6000 Blackwell · `sm_120a` | 96 GiB discrete | None (full GPU budget) | [start-rtx-pro-6000.sh](recipes/start-rtx-pro-6000.sh) |
-| DGX Spark GB10 · `sm_121a` | 121 GiB UMA · Arm64 | `--memory-limit -16G` | [start-dgx-spark-tp1.sh](recipes/start-dgx-spark-tp1.sh) |
+| RTX PRO 6000 Blackwell · `sm_120a` | 96 GiB discrete | Uncapped · `--kv-cache-limit memory` | [start-rtx-pro-6000.sh](recipes/start-rtx-pro-6000.sh) |
+| DGX Spark GB10 · `sm_121a` | 121 GiB UMA · Arm64 | `--memory-limit -10G` · `--kv-cache-limit auto` · `--embedding-table-cache-size 512M` | [start-dgx-spark-tp1.sh](recipes/start-dgx-spark-tp1.sh) |
 
 ### Out-of-the-box defaults (ON by default)
 
 Both profiles ship ready for long-context agentic serving without extra tuning flags:
 
 - **SigLIP2 vision**: enabled by default (never `--no-vision`).
-- **Large shared FP8 KV pool**: `--kv-cache-limit memory` fills available GPU memory for a large shared FP8 MLA KV pool up to full 1M+ shared tokens while exporting the native `1,048,576` context. Pass `--context N` or `--kv-cache-limit <MODE|N>` only when you want an explicit cap.
+- **Large shared FP8 KV pool**: RTX PRO 6000 defaults to `--kv-cache-limit memory` (`1,147,008` KV slots / `9.6 GiB`); DGX Spark defaults to `--kv-cache-limit auto --memory-limit -10G --embedding-table-cache-size 512M` (`1,211,520` M1 / `1,144,448` adaptive FP8 KV tokens). Both cover the exported native `1,048,576` context. Context length and adaptive DFly2.1 verification are embedded in the exported core (never pass `--context` or `--mtp-adaptive-verification` to `flare run`).
 - **Local NVMe disk prefix caching**: enabled via `--prefix-cache-disk` (`<dir>/prefix_cache`) and `[paths] prefix_cache` in `export-config.toml` (pass `--prefix-cache-disk off` to disable, or `--prefix-cache-memory 16G` for an optional host-RAM warm tier on discrete-GPU hosts).
 - **Adaptive DFly2.1 depth-3 drafting**: `dfly6` with `--speculative-method dfly21 --mtp-draft-tokens 3` and adaptive `confidence_head_with_lc`.
 - **0 B VRAM SSD-Engram**: `--engram-storage disk` at export and `--embedding-table-storage disk` at serve stream the four BF16 Engram shards from local NVMe.
 - **Wire-11 tool calling**: `HY_V4_ARGUMENT_TAGS` (`<tool_calls:opensource>`).
-- **DGX Spark `-16G` unified-memory reserve**: applied automatically on `spark` (`--memory-limit -16G`).
+- **DGX Spark `-10G` unified-memory headroom**: applied automatically on `spark` (`--memory-limit -10G`) to qualify full 1M context while keeping peak process swap bounded.
 
-See the [recipe flags](recipes/README.md) and [manual setup and verification guide](docs/MANUAL_INSTALL.md) for pin checks, alternate drafters and `aktor-verify`.
+See the [recipe flags](recipes/README.md) and [manual setup and verification guide](docs/MANUAL_INSTALL.md) for public base + patch reconstruction, alternate drafters and `aktor-verify`.
 
 ## Model architecture
 
@@ -101,8 +101,10 @@ The 4.0 bpw EXL3 MUL1 anchor plus four sparse overlays gives **4.1821 effective 
 | Reused `vision_200` · BF16 ViT | 0.044244 | 0.018605 | -57.95% |
 | Fresh `fresh_confirm_72` · ExLlamaV3 BF16 KV | 0.010416 | 0.009132 | -12.32% |
 | Fresh `fresh_confirm_72` · ExLlamaV3 Q8 KV | 0.010418 | 0.009390 | -9.87% |
+| Fresh `fresh_confirm_72` · Hyperflare FP8 KV (RTX core `00705d84`, 72 items) | No paired anchor | 0.009756 | 96.893% top-1 |
+| Fresh `fresh_confirm_72` · Hyperflare FP8 KV (sensitivity, 70 items) | No paired anchor | 0.010183 | 96.812% top-1 |
 
-On the same 37,556 fresh positions Hyperflare measured **0.009726 KL** with FP8 KV (96.93% top-1 agreement) and **0.009442 KL** with BF16 KV (96.95%). [Benchmarks](BENCHMARKS.md) covers the split audit, confidence intervals and engine comparison.
+On the frozen RTX RC1 core (`00705d84`), Hyperflare FP8 KV measured **0.009756 mean KL** (`96.893%` top-1) across all 72 items (`37,556` positions), and **0.010183 mean KL** (`96.812%` top-1) across 70 items (`35,419` positions) excluding two partial scored-span 24-gram overlaps with `heldout_240` (`fresh0027`, `fresh0042`; zero overlaps vs `calib_640` and zero ID or exact-hash overlaps vs `heldout_240`). On DGX Spark GB10 (`sm_121a`), greedy output IDs match `4,513/4,513` (`20/20` prompts) across arms, and Spark-specific Candidate B KL (`job-142aef254b`) is `[RUNNING: job-142aef254b]` (prior anchor KL is excluded and never reused). [Benchmarks](BENCHMARKS.md) covers the split audit, confidence intervals, per-domain throughput and engine comparison.
 
 ## Memory budget
 
@@ -113,11 +115,12 @@ On the same 37,556 fresh positions Hyperflare measured **0.009726 KL** with FP8 
 | SigLIP2 | ~0.87 GiB | BF16 vision |
 | **Full resident stack** | **78.97 GiB** | Before KV and runtime allocations |
 | BF16 SSD-Engram | **0 B VRAM** | 118.02 GiB (~127 GB) across four shards on local NVMe |
-| RTX FP8 MLA KV | ~9.2-9.5 GiB | 1M native cap, `--kv-cache-limit memory` shared KV and disk prefix cache |
+| RTX PRO 6000 FP8 MLA KV | 9.6 GiB | `1,147,008` KV slots (`1,048,576` context), sampled VRAM `95,049 MiB` M1 / `95,089 MiB` d3 (`92.86 GiB`, `97,887 MiB` total), host VM HWM `5.841 GiB` |
+| DGX Spark FP8 MLA KV | 9.85 GiB (M1) / 9.31 GiB (d3) | `1,211,520` (M1) / `1,144,448` (d3) KV tokens under `--memory-limit -10G`, sampled mem `112.07` / `111.46 GiB`, peak swap `1,058.84` / `1,771.68 MiB` |
 
-### DGX Spark unified-memory reserve (`10-16 GiB`)
+### DGX Spark unified-memory headroom (`--memory-limit -10G`)
 
-DGX Spark GB10 uses a single copy of the model in its 121 GiB unified memory pool, which is shared between the GPU, Linux OS and the page cache for the 127 GB NVMe SSD-Engram shards. Because `--kv-cache-limit memory` fills remaining available memory for the shared FP8 KV pool, `install.sh` automatically sets `--memory-limit -16G` on `spark`. Keeping a `10-16 GiB` reserve (adjustable via `--memory-limit -10G` through `--memory-limit -16G`, or an explicit cap like `--memory-limit 96G`) prevents host swap thrash at 1M context when OS and Engram page cache compete for unified memory. RTX PRO 6000 (96 GiB discrete VRAM) leaves `--memory-limit` uncapped by default.
+DGX Spark GB10 uses a single copy of the model in its 121 GiB unified memory pool, shared between the GPU, Linux OS and the page cache for the 127 GB NVMe SSD-Engram shards. `install.sh` automatically sets `--embedding-table-storage disk --embedding-table-cache-size 512M --kv-cache-limit auto --memory-limit -10G --mtp-draft-tokens 3` on `spark`. Explicit `-10G` headroom qualifies full `1,048,576` (1M) context (`1,211,520` M1 / `1,144,448` adaptive FP8 KV tokens) while keeping five-domain peak process swap bounded (`1,058.84 MiB` M1 / `1,771.68 MiB` adaptive d3). A tighter `-12G` diagnostic reserve yielded only `917,504` FP8 KV tokens (`< 1,048,576`). RTX PRO 6000 (96 GiB discrete VRAM) leaves `--memory-limit` uncapped by default.
 
 ## Agentic coding harnesses and tool calling
 
@@ -132,14 +135,21 @@ See [docs/MANUAL_INSTALL.md](docs/MANUAL_INSTALL.md) for runnable `curl` example
 
 | Live Hyperflare metric | RTX PRO 6000 Blackwell | DGX Spark GB10 (TP1) |
 | --- | --- | --- |
-| Decode (tok/s) | [PENDING FINAL QUALIFICATION RECEIPTS] | [PENDING FINAL QUALIFICATION RECEIPTS] |
-| Latency (ms/round) | [PENDING FINAL QUALIFICATION RECEIPTS] | [PENDING FINAL QUALIFICATION RECEIPTS] |
-| Tau (tok/round) | [PENDING FINAL QUALIFICATION RECEIPTS] | [PENDING FINAL QUALIFICATION RECEIPTS] |
-| Concurrency | [PENDING FINAL QUALIFICATION RECEIPTS] | [PENDING FINAL QUALIFICATION RECEIPTS] |
-| Prefill (tok/s) | [PENDING FINAL QUALIFICATION RECEIPTS] | [PENDING FINAL QUALIFICATION RECEIPTS] |
+| Decode (tok/s) | 103.07 -> 128.02 tok/s (1.242x, DFly2.1 d3) | 11.43 -> 15.39 tok/s (1.346x, DFly2.1 d3) |
+| Latency (ms/round) | 9.702 -> 14.277 ms/round | 87.471 -> 134.877 ms/round |
+| Tau (tok/round) | 1.8278 (40/40 exact) | 2.0753 (20/20 prompts, 4,513/4,513 IDs exact) |
+| Concurrency | 182.12 -> 185.20 tok/s (c=16 wall e2e, 67/67 exact) | 24.97 M1 / 23.91 d3 tok/s (B4 wall e2e; B2 14.47 / 14.13) |
+| Prefill (tok/s) | 377.24 M1 vs 376.33 d3 tok/s (uncached / TTFT) | 53.1 M1 -> 53.8 d3 tok/s |
+
+All RTX PRO 6000 gates passed on frozen core `00705d84` (static `5/5`, live `6/6`, structured `9/9`, prefix cache `0 -> 605/605`, exact parity `40/40` locked + `16/16` fresh + `67/67` concurrent). All DGX Spark gates passed on core `21a9daca` with ARM64 binary `57a10840` (static `5/5`, live `6/6`, structured `11/11`, `4,513/4,513` exact output IDs across `20/20` prompts, `B2` `2/2`, reordered `B2` `2/2`, `B4` `4/4`, prefix cache warm `3,372/3,396` vs `0` cold with `84.63x` adaptive / `84.82x` M1 TTFT speedup, and live `6/6` + live KV allocations `1,211,520` M1 / `1,144,448` adaptive as 1M context evidence). See [BENCHMARKS.md](BENCHMARKS.md) for full breakdowns and provenance.
 
 ## Engine and licensing
 
-The [private recipe branch](https://github.com/aktor-lab/hyperflare-recipes/tree/feat/hy41-flash-exl3) descends from `01dd5807`. [NVIDIA Hyperflare](https://github.com/NVIDIA/hyperflare-inference) uses staging revision `8d91a136`. See [ENGINE_PIN.json](ENGINE_PIN.json) for the public release fields.
+Both runtime and recipes reconstruct deterministically from public upstream commits plus the bundled verified patches in [patches/](patches/install-pins.json):
+
+- [NVIDIA/hyperflare-inference](https://github.com/NVIDIA/hyperflare-inference) at `bdf5b56842e610a28c72d32d6b3b3f5afd42b9be` + `01-engine-hy-v4-parser.patch`, `02-engine-budget.patch`, `03-engine-lock.patch` -> tree `2a7319eae2fc1818620746647c99707cf517172d` (`8d91a136` equivalent + patch `e372f045`).
+- [local-inference-lab/hyperflare-blackwell-recipes](https://github.com/local-inference-lab/hyperflare-blackwell-recipes) at `50f7e6aa9b6c5182331c9f6e1479623bb8222491` + `recipes-rtx.patch` (`sm_120a`, tree `6bc4c354af98c6bf2fc45f904bba04ec05d50b92`, commit `9850b49e`) or `recipes-spark.patch` (`sm_121a`, tree `7effe6562ee6c887ec80891920b1badbca58e3e8`, commit `ed42f484`).
+
+See [ENGINE_PIN.json](ENGINE_PIN.json) for all machine-readable digests and receipts.
 
 This repository's code and configuration use [Apache-2.0](LICENSE). The upstream model and derived weights are subject to the [Tencent Hy License, Version 1.0](https://huggingface.co/tencent/Hy4.1-flash/blob/main/LICENSE), including Section 10 MaaS commercial terms. See [NOTICE](NOTICE) for third-party credits and [banner sources](assets/README.md) for the offline renderer.

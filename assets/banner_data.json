@@ -56,27 +56,27 @@
     ]
   },
   "hero_release_speeds": {
-    "status": "[PENDING FINAL QUALIFICATION RECEIPTS]",
+    "status": "QUALIFIED_LIVE_RC1",
     "subtitle": "2-GPU Verified",
     "pill": "4-Bit EXL3 · DFly2.1",
     "tiles": [
       {
         "eyebrow": "DECODE + DFLY2.1",
-        "title": "[PENDING] tok/s",
+        "title": "128.02 tok/s",
         "meta": "5-domain mean, PRO 6000",
-        "detail": "DGX Spark [PENDING] tok/s"
+        "detail": "DGX Spark 15.39 tok/s"
       },
       {
         "eyebrow": "CONCURRENCY",
-        "title": "[PENDING] tok/s",
-        "meta": "Batched, PRO 6000",
-        "detail": "DGX Spark [PENDING] tok/s"
+        "title": "185.20 tok/s",
+        "meta": "c=16 wall e2e, PRO 6000",
+        "detail": "DGX Spark 23.91 tok/s"
       },
       {
         "eyebrow": "PREFILL",
-        "title": "[PENDING] tok/s",
-        "meta": "Uncached, PRO 6000",
-        "detail": "DGX Spark [PENDING] tok/s"
+        "title": "376.33 tok/s",
+        "meta": "Uncached / TTFT, PRO 6000",
+        "detail": "DGX Spark 53.8 tok/s"
       }
     ],
     "pills": [

@@ -11,7 +11,7 @@
 >
 > Place `$work` (`--dir`), the ~85 GB EXL3+DFly6 checkpoint, the ~127 GB (118.02 GiB) upstream BF16 SSD-Engram shards, exported core cache and disk prefix cache on a **local NVMe SSD** with at least `220 GiB` free. **Do NOT use HDD, NAS, or network mounts.**
 
-The installer checks compute capability 12.0+, at least 88,000 MiB on the discrete profile or 121 GiB on Spark, CUDA Toolkit 13.0+, Git, Python 3, `uv`, Rust `cargo`, `nvcc`, `hf` and 220 GiB free. Budget extra local NVMe room for build products, exported cores and the disk prefix cache. Configure read access to the private Git and HF repositories before downloading.
+The installer checks compute capability 12.0+, at least 88,000 MiB on the discrete profile or 121 GiB on Spark, CUDA Toolkit 13.0+, Git, Python 3, `uv`, Rust `cargo`, `nvcc`, `hf` and 220 GiB free. Budget extra local NVMe room for build products, exported cores and the disk prefix cache.
 
 Start in the root of this kit. Use a single shell for the commands below. Select the same device for preflight, export and serving.
 
@@ -25,28 +25,54 @@ device=0
 
 For the automated path run `./install.sh` or a [profile wrapper](../recipes/README.md). For a manual build continue below.
 
-## 2. Verify staging pins
+## 2. Clone public bases and apply verified RC1 patches
 
-Read [ENGINE_PIN.json](../ENGINE_PIN.json) before cloning. The private recipe branch contains the Hy4.1 work on top of `01dd5807`. That base alone is insufficient. The Helios runtime revision `8d91a136` may require a local staging checkout. If access or a pin check fails, stop and obtain the matching checkout. Never substitute an unverified branch tip.
+Read [ENGINE_PIN.json](../ENGINE_PIN.json) and [patches/install-pins.json](../patches/install-pins.json) before cloning. Both upstream repositories are public; no private GitHub access is needed. Verify the bundled patch digests first, apply the three engine patches plus the single target-architecture recipe patch, and confirm the exact `git write-tree` hashes. Never substitute an unverified branch tip.
+
+Select `recipes_patch` and `recipes_tree` for your GPU:
+
+- **RTX PRO 6000 Blackwell (`sm_120a`)**: `recipes_patch=recipes-rtx.patch`, `recipes_tree=6bc4c354af98c6bf2fc45f904bba04ec05d50b92` (reconstructs `9850b49e7136c9a49367215167d8aafaad61db1a`)
+- **DGX Spark GB10 (`sm_121a`)**: `recipes_patch=recipes-spark.patch`, `recipes_tree=7effe6562ee6c887ec80891920b1badbca58e3e8` (reconstructs `ed42f484c57b268de94ddefe9f5601219f9bda0e`)
 
 ```bash
 set -euo pipefail
 mkdir -p "$work/cores" "$work/weights"
+(cd "$kit/patches" && sha256sum -c SHA256SUMS)
+
+# Set recipes_patch and recipes_tree for your target GPU (example below: RTX PRO 6000 sm_120a).
+# For DGX Spark sm_121a, set:
+#   recipes_patch=recipes-spark.patch
+#   recipes_tree=7effe6562ee6c887ec80891920b1badbca58e3e8
+recipes_patch=recipes-rtx.patch
+recipes_tree=6bc4c354af98c6bf2fc45f904bba04ec05d50b92
+runtime_tree=2a7319eae2fc1818620746647c99707cf517172d
+
 recipes="$work/hyperflare-recipes"
 runtime="$work/hyperflare-inference"
-git clone --branch feat/hy41-flash-exl3 https://github.com/aktor-lab/hyperflare-recipes.git "$recipes"
+
+git clone https://github.com/local-inference-lab/hyperflare-blackwell-recipes.git "$recipes"
+git -C "$recipes" checkout --detach 50f7e6aa9b6c5182331c9f6e1479623bb8222491
+git -C "$recipes" apply --index "$kit/patches/$recipes_patch"
+test "$(git -C "$recipes" write-tree)" = "$recipes_tree"
+git -C "$recipes" -c user.name='Hy4.1-Flash Installer' -c user.email='hy41-installer@localhost' \
+  commit --no-gpg-sign -m 'Apply verified Hy4.1-Flash RC1 patches'
+
 git clone https://github.com/NVIDIA/hyperflare-inference.git "$runtime"
-git -C "$runtime" checkout --detach 8d91a136
-test "$(git -C "$recipes" branch --show-current)" = feat/hy41-flash-exl3
-git -C "$recipes" merge-base --is-ancestor 01dd5807 HEAD
+git -C "$runtime" checkout --detach bdf5b56842e610a28c72d32d6b3b3f5afd42b9be
+git -C "$runtime" apply --index "$kit/patches/01-engine-hy-v4-parser.patch"
+git -C "$runtime" apply --index "$kit/patches/02-engine-budget.patch"
+git -C "$runtime" apply --index "$kit/patches/03-engine-lock.patch"
+test "$(git -C "$runtime" write-tree)" = "$runtime_tree"
+git -C "$runtime" -c user.name='Hy4.1-Flash Installer' -c user.email='hy41-installer@localhost' \
+  commit --no-gpg-sign -m 'Apply verified Hy4.1-Flash RC1 patches'
+
 test -f "$recipes/hyperflare_recipes/recipes/hy41_flash/recipe.py"
-test "$(git -C "$runtime" rev-parse --short=8 HEAD)" = 8d91a136
 grep -q HY_V4_ARGUMENT_TAGS "$runtime/ignition/preparation/runtime_core_pb2.py"
-git -C "$recipes" rev-parse HEAD
-git -C "$runtime" rev-parse HEAD
+git -C "$recipes" rev-parse 'HEAD^{tree}'
+git -C "$runtime" rev-parse 'HEAD^{tree}'
 ```
 
-For existing checkouts skip cloning and verify both trees. Record their full HEADs. Final public pins are [PENDING FINAL QUALIFICATION RECEIPTS].
+For existing checkouts skip cloning and verify both `HEAD^{tree}` hashes (`$recipes_tree` and `$runtime_tree`). Record their full HEADs and trees alongside receipts.
 
 ## 3. Build the client and runtime
 
@@ -102,7 +128,7 @@ core=$(sed -n 's/^.*Exported cache entry:[[:space:]]*//p' "$work/export.log" | t
 test -n "$core" && test -e "$core" || exit 1
 ```
 
-The recipe includes SigLIP2 by default. Adaptive DFly2.1 uses `confidence_head_with_lc`. Add `--two-stage-lm-head` for the optional TP1 shortlist. For plain decode replace both speculative options with `--no-mtp` and omit the draft flag at launch. Export prepares the native 1,048,576-token context. At serve time, `install.sh` defaults to `--kv-cache-limit memory` (or maps an explicit `--context N` to `--kv-cache-limit N` when `--kv-cache-limit` is unset).
+The recipe includes SigLIP2 by default. Adaptive DFly2.1 uses `confidence_head_with_lc`. Add `--two-stage-lm-head` for the optional TP1 shortlist. For plain decode replace both speculative options with `--no-mtp` and omit the draft flag at launch. Export prepares the native 1,048,576-token context and adaptive verification policy directly inside the core. At serve time, `install.sh` defaults to `--kv-cache-limit memory` on RTX PRO 6000 and `--kv-cache-limit auto` on DGX Spark (or maps an explicit `--context N` to `--kv-cache-limit N` when `--kv-cache-limit` is unset), and never passes `--context` or `--mtp-adaptive-verification` to `flare run`.
 
 ## 6. Serve and smoke test
 
@@ -115,14 +141,17 @@ On **RTX PRO 6000 Blackwell** (no artificial `--memory-limit` cap):
   --mtp-draft-tokens 3
 ```
 
-On **DGX Spark GB10** (121 GiB UMA), add `--memory-limit -16G` (default in `install.sh`, adjustable within `10-16 GiB`, e.g. `-10G` to `-16G`, to reserve headroom for the OS and NVMe Engram page cache and prevent host swap thrash at 1M context):
+On **DGX Spark GB10** (121 GiB UMA), use the exact verified RC1 flags (`--embedding-table-storage disk --embedding-table-cache-size 512M --kv-cache-limit auto --memory-limit -10G --mtp-draft-tokens 3`, plus `--prefix-cache-disk "$work/prefix_cache"`). Omit both `--context` and `--mtp-adaptive-verification` because the prepared core already provides both:
 
 ```bash
 "$flare" run "$core" --config "$config" --gpus "$device" \
   --host 127.0.0.1 --port 8000 --embedding-table-storage disk \
-  --kv-cache-limit memory --prefix-cache-disk "$work/prefix_cache" \
-  --memory-limit -16G --mtp-draft-tokens 3
+  --embedding-table-cache-size 512M --kv-cache-limit auto \
+  --prefix-cache-disk "$work/prefix_cache" \
+  --memory-limit -10G --mtp-draft-tokens 3
 ```
+
+Why `-10G` on DGX Spark: explicit `-10G` headroom qualifies full `1,048,576` (1M) context with `1,211,520` FP8 KV tokens (`9.85 GiB`, M1) and `1,144,448` FP8 KV tokens (`9.31 GiB`, adaptive d3), while keeping five-domain peak process swap bounded (`1,058.84 MiB` M1 / `1,771.68 MiB` adaptive d3; sampled system memory `112.07 GiB` M1 / `111.46 GiB` adaptive d3). A tighter `-12G` diagnostic reserve yielded only `917,504` FP8 KV tokens (`< 1,048,576`), below the 1M context target.
 
 Optionally pass `--prefix-cache-memory 16G` on discrete-GPU hosts to add a host-RAM warm prefix cache tier, or omit `--prefix-cache-disk` (pass `--prefix-cache-disk off` to `install.sh`) if you want to disable disk prefix caching.
 
