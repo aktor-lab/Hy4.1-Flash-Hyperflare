@@ -284,8 +284,41 @@
         }
       },
       "spark_sm121a_kl": {
-        "status": "[RUNNING: job-142aef254b]",
-        "prior_anchor_4_07_excluded": true
+        "status": "passed",
+        "job_id": "job-142aef254b",
+        "prior_anchor_4_07_excluded": true,
+        "kv_cache_dtype": "fp8",
+        "summary_sha256": "58d065cbef234aff278ab554f3f4de43cbb165bd5cc0f2cdab75d34527431e55",
+        "locked20": {
+          "items": 20,
+          "positions": 24237,
+          "mean_kl": 0.004893,
+          "mean_kl_exact": 0.0048934221,
+          "top1_pct": 98.0278,
+          "top1_matches": 23759,
+          "receipt_sha256": "433d7652231a1e4230118b01a73eaf75425079f83e70b7535c326682eb1d8f8a"
+        },
+        "fresh_confirm_72": {
+          "items": 72,
+          "positions": 37556,
+          "mean_kl": 0.009953,
+          "mean_kl_exact": 0.0099525392,
+          "top1_pct": 96.9752,
+          "top1_matches": 36420,
+          "receipt_sha256": "edce54c1514c72fec89c38141c8ea801cb2314bb846fab9a47d7656604671b39"
+        },
+        "sensitivity_70_excl_partial_overlaps": {
+          "items": 70,
+          "positions": 35419,
+          "excluded_ids": [
+            "fresh0027",
+            "fresh0042"
+          ],
+          "mean_kl": 0.010386,
+          "mean_kl_exact": 0.01038561,
+          "top1_pct": 96.9056,
+          "top1_matches": 34323
+        }
       }
     }
   },
@@ -471,7 +504,13 @@
         "engine_commit_equiv": "8d91a136f35252190192999372e5174f2381391b",
         "structured_budget_patch_sha256": "e372f04524f97bd0e2a7a670e31d47fc572bf0add55a9bb7f7f13099b7d842aa",
         "engine_tree": "2a7319eae2fc1818620746647c99707cf517172d",
-        "kl_status": "[RUNNING: job-142aef254b]"
+        "kl_status": "passed (job-142aef254b)",
+        "kl_fresh72_fp8": 0.009953,
+        "kl_fresh70_sensitivity_fp8": 0.010386,
+        "kl_locked20_fp8": 0.004893,
+        "kl_fresh72_receipt_sha256": "edce54c1514c72fec89c38141c8ea801cb2314bb846fab9a47d7656604671b39",
+        "kl_locked20_receipt_sha256": "433d7652231a1e4230118b01a73eaf75425079f83e70b7535c326682eb1d8f8a",
+        "summary_sha256": "58d065cbef234aff278ab554f3f4de43cbb165bd5cc0f2cdab75d34527431e55"
       }
     }
   }

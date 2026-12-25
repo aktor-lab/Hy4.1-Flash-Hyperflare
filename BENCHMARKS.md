@@ -36,11 +36,13 @@ We froze Candidate B before scoring `fresh_confirm_72` (72 prompts across nine d
 | ExLlamaV3 Q8 | `fresh_confirm_72` (72 items) | 0.010418 | 0.009390 | -9.87% | 96.93% |
 | Hyperflare FP8 (RTX frozen core `00705d84`) | `fresh_confirm_72` (72 items, 37,556 pos) | No paired anchor | 0.009756 | N/A | 96.893% |
 | Hyperflare FP8 (RTX frozen core `00705d84`) | Sensitivity excl. `fresh0027`, `fresh0042` (70 items, 35,419 pos) | No paired anchor | 0.010183 | N/A | 96.812% |
+| Hyperflare FP8 (DGX Spark GB10 core `21a9daca`) | `fresh_confirm_72` (72 items, 37,556 pos) | No paired anchor | 0.009953 | N/A | 96.9752% |
+| Hyperflare FP8 (DGX Spark GB10 core `21a9daca`) | Sensitivity excl. `fresh0027`, `fresh0042` (70 items, 35,419 pos) | No paired anchor | 0.010386 | N/A | 96.9056% |
 | Hyperflare BF16 | `fresh_confirm_72` (72 items) | No paired anchor | 0.009442 | N/A | 96.95% |
 
 Hyperflare BF16 KV is **0.000052 KL** above ExLlamaV3 Q8 KV. The reused BF16 improvement and this fresh result come from different splits.
 
-**DGX Spark GB10 (`sm_121a`) fidelity status**: Spark Candidate B greedy output IDs match `4,513/4,513` (`20/20` prompts) across M1 and adaptive DFly2.1 d3 arms. Spark-specific Candidate B KL is currently `[RUNNING: job-142aef254b]`. Prior anchor KL results are excluded and never reused for Spark Candidate B.
+**DGX Spark GB10 (`sm_121a`) fidelity status**: Spark Candidate B greedy output IDs match `4,513/4,513` (`20/20` prompts) across M1 and adaptive DFly2.1 d3 arms. Spark-specific Candidate B FP8 KV KL (`job-142aef254b`, `fully_qualified`, full FP32 K8 `lm_head`, `0 B` Engram VRAM; summary SHA-256 `58d065cbef234aff278ab554f3f4de43cbb165bd5cc0f2cdab75d34527431e55`) passed with **0.004893 mean KL** (`0.0048934221`, `98.0278%` top-1, `23,759/24,237` scored positions; receipt SHA-256 `433d7652231a1e4230118b01a73eaf75425079f83e70b7535c326682eb1d8f8a`) on `locked20` (`heldout_240` locked 20 prompts), **0.009953 mean KL** (`0.0099525392`, `96.9752%` top-1, `36,420/37,556` scored positions; receipt SHA-256 `edce54c1514c72fec89c38141c8ea801cb2314bb846fab9a47d7656604671b39`) on `fresh_confirm_72`, and **0.010386 mean KL** (`0.01038561`, `96.9056%` top-1, `34,323/35,419` scored positions) on the `fresh70` sensitivity split excluding the two partial `heldout_240` scored-span 24-gram overlaps (`fresh0027`, `fresh0042`). Prior anchor KL results are excluded and never reused for Spark Candidate B.
 
 ## Memory and context
 
@@ -87,4 +89,4 @@ Hyperflare BF16 KV is **0.000052 KL** above ExLlamaV3 Q8 KV. The reused BF16 imp
 - **Concurrency (wall e2e only)**: `B2` `14.47` (M1) vs `14.13` (adaptive d3) `tok/s` (`2/2` exact + reordered `B2` `2/2` exact); `B4` `24.97` (M1) vs `23.91` (adaptive d3) `tok/s` (`4/4` exact).
 - **Acceptance gates & parity**: static `5/5`, live `6/6`, structured `11/11`, `4,513/4,513` output IDs exact (`20/20` prompts), `B2` `2/2`, reordered `B2` `2/2`, `B4` `4/4`, adaptive prefix cache warm `3,372/3,396` vs `0` cold (`84.63x` adaptive / `84.82x` M1 TTFT speedup).
 - **Context evidence**: live `6/6` plus live KV allocations `1,211,520` (M1) / `1,144,448` (adaptive d3) covering `1,048,576` context under `--memory-limit -10G`.
-- **Spark KL**: `[RUNNING: job-142aef254b]` (prior anchor KL excluded).
+- **Spark KL (`job-142aef254b`, `fully_qualified`, FP8 KV, full FP32 K8 `lm_head`, `0 B` Engram VRAM, summary SHA-256 `58d065cbef234aff278ab554f3f4de43cbb165bd5cc0f2cdab75d34527431e55`)**: `locked20` `0.004893` mean KL (`98.0278%` top-1, `23,759/24,237`, receipt SHA-256 `433d7652231a1e4230118b01a73eaf75425079f83e70b7535c326682eb1d8f8a`); `fresh_confirm_72` `0.009953` mean KL (`96.9752%` top-1, `36,420/37,556`, receipt SHA-256 `edce54c1514c72fec89c38141c8ea801cb2314bb846fab9a47d7656604671b39`); `fresh70` sensitivity excl. `fresh0027`, `fresh0042` `0.010386` mean KL (`96.9056%` top-1, `34,323/35,419`). Prior anchor KL excluded.

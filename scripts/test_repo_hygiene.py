@@ -288,9 +288,41 @@ def verify_pins():
             and sens["hyperflare_fp8_kv"]["candidate"] == 0.010183
             and sens["hyperflare_fp8_kv"]["top1_pct"] == 96.812,
             "70-item sensitivity receipt mismatch")
-    require(fresh["spark_sm121a_kl"]["status"] == "[RUNNING: job-142aef254b]"
-            and fresh["spark_sm121a_kl"]["prior_anchor_4_07_excluded"] is True,
-            "Spark KL running status or exclusion flag mismatch")
+    spark_kl = fresh["spark_sm121a_kl"]
+    require(spark_kl["status"] == "passed"
+            and spark_kl["job_id"] == "job-142aef254b"
+            and spark_kl["prior_anchor_4_07_excluded"] is True
+            and spark_kl["kv_cache_dtype"] == "fp8"
+            and spark_kl["summary_sha256"]
+                == "58d065cbef234aff278ab554f3f4de43cbb165bd5cc0f2cdab75d34527431e55"
+            and spark_kl["locked20"] == {
+                "items": 20,
+                "positions": 24237,
+                "mean_kl": 0.004893,
+                "mean_kl_exact": 0.0048934221,
+                "top1_pct": 98.0278,
+                "top1_matches": 23759,
+                "receipt_sha256": "433d7652231a1e4230118b01a73eaf75425079f83e70b7535c326682eb1d8f8a",
+            }
+            and spark_kl["fresh_confirm_72"] == {
+                "items": 72,
+                "positions": 37556,
+                "mean_kl": 0.009953,
+                "mean_kl_exact": 0.0099525392,
+                "top1_pct": 96.9752,
+                "top1_matches": 36420,
+                "receipt_sha256": "edce54c1514c72fec89c38141c8ea801cb2314bb846fab9a47d7656604671b39",
+            }
+            and spark_kl["sensitivity_70_excl_partial_overlaps"] == {
+                "items": 70,
+                "positions": 35419,
+                "excluded_ids": ["fresh0027", "fresh0042"],
+                "mean_kl": 0.010386,
+                "mean_kl_exact": 0.01038561,
+                "top1_pct": 96.9056,
+                "top1_matches": 34323,
+            },
+            "Spark KL verified receipt mismatch")
 
     pro_speed = p["live_speed"]["pro6000"]
     require(pro_speed["ms_per_round"] == 14.277
@@ -319,7 +351,16 @@ def verify_pins():
             and spark_speed["acceptance"]["exact_output_ids"] == "4513/4513"
             and spark_speed["provenance"]["core_id"].startswith("21a9daca")
             and spark_speed["provenance"]["arm64_binary_sha256"].startswith("57a10840")
-            and spark_speed["provenance"]["kl_status"] == "[RUNNING: job-142aef254b]",
+            and spark_speed["provenance"]["kl_status"] == "passed (job-142aef254b)"
+            and spark_speed["provenance"]["kl_fresh72_fp8"] == 0.009953
+            and spark_speed["provenance"]["kl_fresh70_sensitivity_fp8"] == 0.010386
+            and spark_speed["provenance"]["kl_locked20_fp8"] == 0.004893
+            and spark_speed["provenance"]["kl_fresh72_receipt_sha256"]
+                == "edce54c1514c72fec89c38141c8ea801cb2314bb846fab9a47d7656604671b39"
+            and spark_speed["provenance"]["kl_locked20_receipt_sha256"]
+                == "433d7652231a1e4230118b01a73eaf75425079f83e70b7535c326682eb1d8f8a"
+            and spark_speed["provenance"]["summary_sha256"]
+                == "58d065cbef234aff278ab554f3f4de43cbb165bd5cc0f2cdab75d34527431e55",
             "DGX Spark live_speed receipt mismatch")
 
 
@@ -350,8 +391,13 @@ def verify_negative_claim_guards():
     for path in (Path("README.md"), Path("BENCHMARKS.md")):
         text = path.read_text(encoding="utf-8")
         for needle in ("0.009756", "96.893%", "0.010183", "96.812%", "fresh0027", "fresh0042",
-                       "[RUNNING: job-142aef254b]"):
+                       "0.004893", "98.0278%", "0.009953", "96.9752%", "0.010386", "96.9056%"):
             require(needle in text, f"{path} missing required fidelity disclosure {needle!r}")
+        require("[RUNNING: job-142aef254b]" not in text,
+                f"{path} still contains stale [RUNNING: job-142aef254b] placeholder")
+    benchmarks_text = Path("BENCHMARKS.md").read_text(encoding="utf-8")
+    require("58d065cbef234aff278ab554f3f4de43cbb165bd5cc0f2cdab75d34527431e55" in benchmarks_text,
+            "BENCHMARKS.md missing verified Spark summary SHA-256")
 
     pin_text = Path("ENGINE_PIN.json").read_text(encoding="utf-8")
     for bad_conc in ("19.60", "19.75", "28.36", "29.50"):
