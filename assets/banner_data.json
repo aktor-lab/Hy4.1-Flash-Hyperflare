@@ -1,0 +1,58 @@
+{
+  "brand": "TENCENT HUNYUAN · HYPERFLARE EXL3",
+  "attribution": "Lasse (@lasse_ai) · Niklas Lenz (@niklaslenz_ai)",
+  "title": "Hy4.1-Flash",
+  "social": {
+    "subtitle": "Hyperflare EXL3 Serving Kit",
+    "pill": "DFly2.1 + SSD-Engram + Vision",
+    "eyebrow": "SUPPORTED NVIDIA BLACKWELL GPUS · 96 GB TO 121 GIB + ARM64",
+    "cards": [
+      {
+        "title": "RTX PRO 6000",
+        "detail": "96 GB · 1M Context"
+      },
+      {
+        "title": "DGX Spark GB10",
+        "detail": "121 GiB · Arm64"
+      },
+      {
+        "title": "SSD-Engram",
+        "detail": "127 GB Disk · 0 B VRAM"
+      },
+      {
+        "title": "EXL3 4.18 bpw",
+        "detail": "Calibrated · Verified KL"
+      }
+    ]
+  },
+  "hero": {
+    "subtitle": "4.18 bpw EXL3 · Verified Fidelity",
+    "pill": "Hyperflare · Blackwell",
+    "tiles": [
+      {
+        "eyebrow": "CANDIDATE B FIDELITY",
+        "title": "-13.67% KL",
+        "meta": "vs Base",
+        "detail": "0.0097 FP8 KV"
+      },
+      {
+        "eyebrow": "RESIDENT FOOTPRINT",
+        "title": "78.97 GiB",
+        "meta": "Full Stack VRAM",
+        "detail": "1M Context"
+      },
+      {
+        "eyebrow": "NVME STREAMING",
+        "title": "0 B VRAM",
+        "meta": "127 GB Disk",
+        "detail": "4x BF16 SSD-Engram"
+      }
+    ],
+    "pills": [
+      "PRO 6000",
+      "DGX SPARK",
+      "DFLY 2.1",
+      "VISION"
+    ]
+  }
+}

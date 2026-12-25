@@ -1,0 +1,34 @@
+Hy4.1-Flash Hyperflare EXL3 Serving Kit
+Aktor Lab (https://aktorlab.com)
+Equal collaborators
+  Lasse (@lasse_ai)
+  Niklas Lenz (@niklaslenz_ai)
+
+The scripts, recipes, configurations and documentation in this kit are
+licensed under the Apache License, Version 2.0 (Apache-2.0). See LICENSE.
+
+Tencent Hy4.1-flash
+  https://huggingface.co/tencent/Hy4.1-flash
+  The upstream model and derived model weights are subject to the
+  Tencent Hy License, Version 1.0, derived from Apache-2.0 with additional
+  Section 10 commercial terms for Model-as-a-Service (MaaS).
+  Review https://huggingface.co/tencent/Hy4.1-flash/blob/main/LICENSE
+  before deployment or distribution. No model weights are included here.
+  Tencent, Hunyuan and the Hy emblem belong to their respective owners.
+  The artwork identifies the model served by this independent kit.
+
+NVIDIA Hyperflare and the Aktor Lab recipe integration
+  https://github.com/NVIDIA/hyperflare-inference
+  https://github.com/aktor-lab/hyperflare-recipes
+  Apache-2.0. See the upstream LICENSE, NOTICE and third-party notices.
+
+ExLlamaV3
+  https://github.com/turboderp-org/exllamav3
+  The EXL3 MUL1 conversion and fidelity comparisons use ExLlamaV3.
+  MIT License. See the upstream license for the complete text.
+
+Vendored fonts under the SIL Open Font License, Version 1.1
+  Space Grotesk, Copyright 2020 The Space Grotesk Project Authors.
+  See assets/fonts/SpaceGrotesk-OFL.txt.
+  JetBrains Mono, Copyright 2020 The JetBrains Mono Project Authors.
+  See assets/fonts/JetBrainsMono-OFL.txt.

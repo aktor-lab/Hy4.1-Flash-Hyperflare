@@ -1,0 +1,35 @@
+{
+  "profile": "spark",
+  "device": "DGX Spark GB10",
+  "arch": "aarch64",
+  "sm": "sm_121a",
+  "tp": 1,
+  "model": "aktor-lab/Hy4.1-Flash-EXL3-4.0bpw",
+  "context": 1048576,
+  "kv_cache_dtype": "fp8",
+  "embedding_table_storage": "disk",
+  "vision": "SigLIP2",
+  "tool_parser": "HY_V4_ARGUMENT_TAGS",
+  "wire_id": 11,
+  "drafter": "dfly6",
+  "adaptive": true,
+  "policy": "confidence_head_with_lc",
+  "export_args": [
+    "--kv-cache-dtype",
+    "fp8",
+    "--engram-storage",
+    "disk",
+    "--speculative-method",
+    "dfly21",
+    "--mtp-draft-tokens",
+    "3"
+  ],
+  "run_args": [
+    "--embedding-table-storage",
+    "disk",
+    "--kv-cache-limit",
+    "1048576",
+    "--mtp-draft-tokens",
+    "3"
+  ]
+}

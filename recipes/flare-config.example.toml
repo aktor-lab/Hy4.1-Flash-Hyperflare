@@ -1,0 +1,18 @@
+# Runtime settings for both TP1 profiles. Pass --config to flare run.
+# Export the core first with SigLIP2 enabled, HY_V4_ARGUMENT_TAGS (wire-11)
+# and --kv-cache-dtype fp8 --engram-storage disk --speculative-method dfly21
+# --mtp-draft-tokens 3. Keep the default adaptive confidence_head_with_lc.
+# The serving equivalent is --embedding-table-storage disk --kv-cache-limit 1048576.
+# DFly2.1 depth and FP8 KV are inherited from the exported core.
+
+[server]
+host = "127.0.0.1"
+port = 8000
+
+[defaults]
+embedding_table_storage = "disk"
+
+[memory]
+kv_cache_limit = "1048576"
+# On GB10, optionally set a reserve for the OS and Engram page cache.
+# reserve = "16G"

@@ -1,0 +1,239 @@
+#!/usr/bin/env python3
+"""Offline gates for publication copy, profiles and banner assets."""
+
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import struct
+import subprocess
+import sys
+import tomllib
+from urllib.parse import unquote, urlsplit
+import zlib
+
+ROOT = Path(__file__).resolve().parents[1]
+PENDING = "[PENDING FINAL QUALIFICATION RECEIPTS]"
+passed = failed = 0
+
+
+def check(label, action):
+    global passed, failed
+    try:
+        action()
+    except Exception as exc:
+        failed += 1
+        print(f"FAIL {label}: {exc}", file=sys.stderr)
+    else:
+        passed += 1
+        print(f"PASS {label}")
+
+
+def require(condition, reason):
+    if not condition:
+        raise ValueError(reason)
+
+
+def fields(obj, *keys):
+    missing = set(keys).difference(obj)
+    require(not missing, f"missing keys {sorted(missing)}")
+
+
+def unique(pairs):
+    obj = dict(pairs)
+    require(len(obj) == len(pairs), "duplicate JSON key")
+    return obj
+
+
+def read_json(path):
+    return json.loads(Path(path).read_text(encoding="utf-8"), object_pairs_hook=unique)
+
+
+def verify_pins():
+    p = read_json("ENGINE_PIN.json")
+    fields(p, "schema", "release_status", "target_repo", "authors", "model", "recipes",
+           "runtime", "quant", "fidelity", "memory", "live_speed")
+    require(p["release_status"] == "STAGING", "review status at the release cut")
+    for section, key, value in (
+        ("model", "base_repo", "tencent/Hy4.1-flash"),
+        ("model", "context", 1048576),
+        ("recipes", "staging_branch", "feat/hy41-flash-exl3"),
+        ("recipes", "base_commit", "01dd5807"),
+        ("recipes", "public_branch", PENDING),
+        ("recipes", "public_commit", PENDING),
+        ("runtime", "staging_commit", "8d91a136"),
+        ("runtime", "public_commit", PENDING),
+        ("runtime", "wire_id", 11),
+        ("runtime", "tool_parser", "HY_V4_ARGUMENT_TAGS"),
+        ("quant", "repo", "aktor-lab/Hy4.1-Flash-EXL3-4.0bpw"),
+        ("quant", "effective_bpw", 4.1821),
+        ("memory", "resident_stack_gib", 78.97),
+        ("memory", "engram_vram_bytes", 0),
+    ):
+        require(p[section][key] == value, f"unexpected {section}.{key}")
+    require(len(p["quant"]["overlays"]) == 4, "incomplete Candidate B overlays")
+    fields(p["fidelity"], "heldout_240", "vision_200", "fresh_confirm_72")
+    fresh = p["fidelity"]["fresh_confirm_72"]
+    require(fresh["positions"] == 37556 and fresh["hyperflare"]["fp8_kv"]["candidate"] == .009726,
+            "fresh FP8 receipt mismatch")
+    for hardware in ("pro6000", "spark"):
+        row = p["live_speed"][hardware]
+        fields(row, "ms_per_round", "tau", "tokens_per_second", "concurrency", "prefill_tokens_per_second")
+        require(set(row.values()) == {PENDING}, f"unqualified live results for {hardware}")
+
+
+def verify_manifest():
+    data = read_json("aktor.json")
+    fields(data, "aktor_manifest", "recipe", "status", "tool_version", "model", "model_aliases",
+           "engine", "quant", "variants", "thinking")
+    pin = read_json("ENGINE_PIN.json")
+    require(data["aktor_manifest"] == 1 and data["status"] == "STAGING", "unexpected manifest")
+    require(data["engine"]["version"] == pin["runtime"]["staging_commit"], "runtime mismatch")
+    require(pin["quant"]["repo"] in data["model_aliases"], "missing HF alias")
+    require(data["quant"]["bpw"] == pin["quant"]["effective_bpw"], "wrong bpw")
+    require({v["match"] for v in data["variants"]} == {"RTX PRO 6000", "GB10"}, "missing profile")
+
+
+def verify_copy():
+    d = read_json("assets/banner_data.json")
+    fields(d, "brand", "attribution", "title", "social", "hero")
+    require(d["brand"] == "TENCENT HUNYUAN · HYPERFLARE EXL3", "wrong brand")
+    require(d["attribution"] == " · ".join(read_json("ENGINE_PIN.json")["authors"]), "wrong credit")
+    for section in ("social", "hero"):
+        fields(d[section], "subtitle", "pill")
+    fields(d["social"], "eyebrow", "cards")
+    fields(d["hero"], "tiles", "pills")
+    for item in d["social"]["cards"]:
+        fields(item, "title", "detail")
+    for item in d["hero"]["tiles"]:
+        fields(item, "title", "eyebrow", "meta", "detail")
+
+
+def verify_profile(path):
+    profile = read_json(path)
+    fields(profile, "profile", "device", "arch", "sm", "tp", "model", "context", "kv_cache_dtype",
+           "embedding_table_storage", "vision", "tool_parser", "wire_id", "drafter", "adaptive",
+           "policy", "export_args", "run_args")
+    require(profile["context"] == 1048576 and profile["kv_cache_dtype"] == "fp8", "KV settings")
+    require(profile["tp"] == 1 and profile["embedding_table_storage"] == "disk", "TP1 disk storage")
+    require(profile["vision"] == "SigLIP2" and profile["tool_parser"] == "HY_V4_ARGUMENT_TAGS"
+            and profile["wire_id"] == 11, "vision or tools")
+    require(profile["adaptive"] is True and profile["drafter"] == "dfly6"
+            and profile["policy"] == "confidence_head_with_lc", "adaptive DFly2.1")
+    plan = subprocess.check_output(["./install.sh", "--dry-run", "--gpu", profile["profile"]],
+                                   text=True)
+    require(profile["model"] in plan, "model mismatch")
+    for key, command in (("export_args", "ignition export"), ("run_args", "flare run")):
+        line = next(s for s in plan.splitlines() if command in s)
+        args = shlex.split(line)
+        require(len(profile[key]) >= 6 and len(profile[key]) % 2 == 0, f"incomplete {key}")
+        for flag, value in zip(profile[key][::2], profile[key][1::2]):
+            require(args.count(flag) == 1 and args[args.index(flag) + 1] == value,
+                    f"{flag} differs from installer")
+
+
+def verify_toml():
+    with open("recipes/flare-config.example.toml", "rb") as f:
+        config = tomllib.load(f)
+    require(config["defaults"]["embedding_table_storage"] == "disk", "Engram storage")
+    require(config["memory"]["kv_cache_limit"] == "1048576", "shared KV budget")
+
+
+def verify_text(text):
+    forbidden = {
+        "long dash": r"[\u2013\u2014]",
+        "brand typo": r"HYUN(?:DAI|YUAN)",
+        "private path": r"/(?:home/lasse|data/(?:hf|runs))\b",
+        "private IP": r"\b(?:100\.\d{1,3}|192\.168)\.\d{1,3}\.\d{1,3}\b",
+    }
+    for reason, pattern in forbidden.items():
+        hit = re.search(pattern, text, re.IGNORECASE)
+        if hit:
+            raise ValueError(f"{reason} on line {text.count(chr(10), 0, hit.start()) + 1}")
+
+
+def verify_links(file, text):
+    urls = re.findall(r"\]\(\s*<?([^\s)>]+)", text)
+    urls += re.findall(r"""(?:href|src)=["']([^"']+)["']""", text)
+    urls += re.findall(r"^\s*\[[^]]+\]:\s*<?([^\s>]+)", text, re.MULTILINE)
+    for url in urls:
+        target = urlsplit(url)
+        if target.scheme or target.netloc or not target.path:
+            continue
+        path = (file.parent / unquote(target.path)).resolve()
+        require(path.is_relative_to(ROOT) and path.exists(), f"broken link {url}")
+
+
+def speed_table(path):
+    rows = [line for line in Path(path).read_text().splitlines()
+            if re.match(r"^\| (Decode|Latency|Tau|Concurrency|Prefill)\b", line)]
+    require(len(rows) == 5, "incomplete qualification table")
+    for row in rows:
+        require([cell.strip() for cell in row.strip("|").split("|")[1:]] == [PENDING, PENDING],
+                "live Hyperflare metrics must stay pending")
+
+
+def verify_png(path):
+    data = path.read_bytes()
+    require(data.startswith(b"\x89PNG\r\n\x1a\n"), "bad PNG signature")
+    offset, compressed = 8, bytearray()
+    width, height, channels = 0, 0, 0
+    while offset < len(data):
+        size, kind = struct.unpack_from(">I4s", data, offset)
+        end = offset + 8 + size
+        body = data[offset+8:end]
+        crc, = struct.unpack_from(">I", data, end)
+        require(zlib.crc32(kind + body) == crc, f"bad {kind!r} CRC")
+        offset = end + 4
+        if kind == b"IHDR":
+            width, height, bits, color, _, _, interlace = struct.unpack(">IIBBBBB", body)
+            require((width, height) == (1280, 640), "expected 1280x640")
+            if bits == 8 and interlace == 0:
+                channels = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}[color]
+        elif kind == b"IDAT":
+            compressed.extend(body)
+        elif kind == b"IEND":
+            break
+    require(width and kind == b"IEND" and offset == len(data), "incomplete PNG")
+    raw = zlib.decompress(compressed)
+    require(raw and (not channels or len(raw) == height*(1 + width*channels)), "bad raster length")
+
+
+def main():
+    os.chdir(ROOT)
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
+    names = subprocess.check_output(["git", "ls-files", "-co", "--exclude-standard", "-z"])
+    paths = sorted(Path(os.fsdecode(f)) for f in names.split(b"\0") if f)
+    for path in paths:
+        if path.suffix in (".png", ".ttf"):
+            continue
+        check(f"text {path}", lambda: verify_text(path.read_text(encoding="utf-8")))
+        if path.suffix == ".md":
+            check(f"links {path}", lambda: verify_links(path, path.read_text(encoding="utf-8")))
+        if path.suffix == ".json":
+            check(f"JSON {path}", lambda: read_json(path))
+    check("staging pins and receipts", verify_pins)
+    check("aktor manifest", verify_manifest)
+    check("banner copy", verify_copy)
+    check("runtime TOML", verify_toml)
+    profiles = set(Path("recipes").glob("*.json"))
+    profiles.update(Path("recipes") / f for f in ["rtx-pro-6000-96gb.json", "dgx-spark-gb10-tp1.json"])
+    for path in sorted(profiles):
+        check(f"profile {path}", lambda: verify_profile(path))
+    for file in ("README.md", "BENCHMARKS.md"):
+        check(f"pending performance {file}", lambda: speed_table(file))
+    pngs = set(Path("assets/candidates").rglob("*.png"))
+    pngs.update(Path("assets") / name for name in [
+        "preview-banner.png", "social-preview.png",
+        "candidates/option_b_astra_max_hero_banner.png", "candidates/option_b_astra_max_social_preview.png"])
+    for path in sorted(pngs):
+        check(f"PNG {path}", lambda: verify_png(path))
+    check("Chromium layout", lambda: subprocess.run(["node", "scripts/render_banners.mjs", "--check"],
+                                                   check=True, timeout=90))
+    print(f"{passed} passed, {failed} failed")
+    sys.exit(int(bool(failed)))
+
+
+if __name__ == "__main__":
+    main()

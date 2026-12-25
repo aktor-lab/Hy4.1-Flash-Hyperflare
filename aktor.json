@@ -1,0 +1,38 @@
+{
+  "aktor_manifest": 1,
+  "recipe": "Hy4.1-Flash-Hyperflare",
+  "status": "STAGING",
+  "tool_version": ">=0.1.6,<0.2",
+  "model": "Hy4.1-Flash",
+  "model_aliases": [
+    "Hy4.1-Flash",
+    "Hy4.1-flash",
+    "tencent/Hy4.1-flash",
+    "aktor-lab/Hy4.1-Flash-EXL3-4.0bpw"
+  ],
+  "engine": {
+    "name": "Hyperflare",
+    "version": "8d91a136"
+  },
+  "quant": {
+    "name": "EXL3-mul1",
+    "bpw": 4.1821
+  },
+  "thinking": "on",
+  "variants": [
+    {
+      "match": "RTX PRO 6000",
+      "engine": {
+        "name": "Hyperflare",
+        "version": "8d91a136"
+      }
+    },
+    {
+      "match": "GB10",
+      "engine": {
+        "name": "Hyperflare",
+        "version": "8d91a136"
+      }
+    }
+  ]
+}

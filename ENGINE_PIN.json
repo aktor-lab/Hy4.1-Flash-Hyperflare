@@ -1,0 +1,238 @@
+{
+  "schema": "hy41-flash-hyperflare-pin/1",
+  "release_status": "STAGING",
+  "target_repo": "https://github.com/aktor-lab/Hy4.1-Flash-Hyperflare",
+  "model_title": "Hy4.1-Flash",
+  "authors": [
+    "Lasse (@lasse_ai)",
+    "Niklas Lenz (@niklaslenz_ai)"
+  ],
+  "model": {
+    "base_repo": "tencent/Hy4.1-flash",
+    "license": "Tencent Hy License, Version 1.0",
+    "architecture": "HYV4FlashForConditionalGeneration",
+    "total_params_b": 220,
+    "backbone_params_b": 155.5,
+    "engram_params_b": 63.5,
+    "vision_params_b": 0.43,
+    "dfly_params_b": 0.85,
+    "active_text_params_b": 11.3,
+    "layers": 42,
+    "dense_layers": 1,
+    "latent_moe_layers": 41,
+    "routed_experts": 512,
+    "active_routed_experts": 16,
+    "shared_experts": 1,
+    "hidden_size": 3072,
+    "vocab_size": 120832,
+    "ihc_streams": 4,
+    "attention": "1:3 Sparse IndexPool (top-2048) + SWA-512",
+    "context": 1048576,
+    "engram": {
+      "dtype": "bf16",
+      "layers": [
+        1,
+        11,
+        21,
+        31
+      ],
+      "shards": 4,
+      "storage": "disk"
+    },
+    "vision": {
+      "encoder": "SigLIP2-So400m-Patch16-Res512",
+      "layers": 27,
+      "hidden_size": 1152,
+      "dtype": "bf16"
+    },
+    "drafter": {
+      "name": "DFly2.1",
+      "layers": 5,
+      "format": "EXL3",
+      "bpw": 6,
+      "adaptive": true,
+      "depth": 3,
+      "policy": "confidence_head_with_lc"
+    }
+  },
+  "recipes": {
+    "repo": "aktor-lab/hyperflare-recipes",
+    "staging_branch": "feat/hy41-flash-exl3",
+    "base_commit": "01dd5807",
+    "public_branch": "[PENDING FINAL QUALIFICATION RECEIPTS]",
+    "public_commit": "[PENDING FINAL QUALIFICATION RECEIPTS]"
+  },
+  "runtime": {
+    "repo": "NVIDIA/hyperflare-inference",
+    "staging_commit": "8d91a136",
+    "public_commit": "[PENDING FINAL QUALIFICATION RECEIPTS]",
+    "cli": "flare",
+    "tool_parser": "HY_V4_ARGUMENT_TAGS",
+    "wire_id": 11,
+    "start_tag": "<tool_calls:opensource>"
+  },
+  "quant": {
+    "repo": "aktor-lab/Hy4.1-Flash-EXL3-4.0bpw",
+    "candidate": "B",
+    "format": "EXL3",
+    "codebook": "mul1",
+    "anchor_bpw": 4,
+    "effective_bpw": 4.1821,
+    "overlays": [
+      {
+        "name": "ov_head_l00",
+        "k": 8,
+        "target": "lm_head and layer 0 dense MLP"
+      },
+      {
+        "name": "ov_routed_latent8",
+        "k": 8,
+        "target": "routed latent projections in all 41 MoE layers"
+      },
+      {
+        "name": "ov_downproj_top6_5bpw",
+        "k": 5,
+        "target": "expert down_proj",
+        "layers": [
+          19,
+          30,
+          35,
+          36,
+          37,
+          41
+        ]
+      },
+      {
+        "name": "ov_downproj_next6_5bpw",
+        "k": 5,
+        "target": "expert down_proj",
+        "layers": [
+          26,
+          29,
+          31,
+          34,
+          39,
+          40
+        ]
+      }
+    ]
+  },
+  "fidelity": {
+    "reference": "BF16 oracle",
+    "metric": "token-weighted KL",
+    "heldout_240": {
+      "reused": true,
+      "positions": 219128,
+      "domains": 9,
+      "bf16_kv": {
+        "anchor": 0.006661,
+        "candidate": 0.00575,
+        "delta_pct": -13.67,
+        "cluster_ci95_pct": [
+          -15.16,
+          -12.39
+        ],
+        "p_holm": "< 0.0001",
+        "prompts_improved": 196,
+        "domains_improved": 9
+      },
+      "q8_kv": {
+        "anchor": 0.006647,
+        "candidate": 0.005812,
+        "delta_pct": -12.57,
+        "cluster_ci95_pct": [
+          -13.63,
+          -11.46
+        ],
+        "p": "< 0.0001",
+        "domains_improved": 9
+      }
+    },
+    "vision_200": {
+      "reused": true,
+      "vision": "BF16 SigLIP2",
+      "positions": 750,
+      "anchor": 0.044244,
+      "candidate": 0.018605,
+      "delta_pct": -57.95
+    },
+    "fresh_confirm_72": {
+      "reused": false,
+      "prompts": 72,
+      "domains": 9,
+      "positions": 37556,
+      "overlap": {
+        "calib_640": 0,
+        "heldout_240": 0
+      },
+      "exllamav3": {
+        "bf16_kv": {
+          "anchor": 0.010416,
+          "candidate": 0.009132,
+          "delta_pct": -12.32,
+          "top1_pct": 97.06
+        },
+        "q8_kv": {
+          "anchor": 0.010418,
+          "candidate": 0.00939,
+          "delta_pct": -9.87,
+          "top1_pct": 96.93
+        }
+      },
+      "hyperflare": {
+        "fp8_kv": {
+          "candidate": 0.009726,
+          "top1_pct": 96.93
+        },
+        "bf16_kv": {
+          "candidate": 0.009442,
+          "top1_pct": 96.95,
+          "delta_vs_exllamav3_q8_kv": 0.000052
+        }
+      }
+    }
+  },
+  "memory": {
+    "backbone_gib": 77.456,
+    "dfly6_gib": 0.64,
+    "vision_gib_approx": 0.87,
+    "resident_stack_gib": 78.97,
+    "engram_ssd_gib": 118.02,
+    "engram_ssd_gb_approx": 127,
+    "engram_vram_bytes": 0,
+    "pro6000": {
+      "memory_gib": 96,
+      "sm": "sm_120a",
+      "fp8_kv_tokens_allocated": 1141120,
+      "kv_gib_range": [
+        9.2,
+        9.5
+      ],
+      "prefix_cache": true,
+      "shared_kv": true
+    },
+    "spark": {
+      "memory_gib": 121,
+      "sm": "sm_121a",
+      "arch": "aarch64",
+      "single_copy_uma": true,
+      "tp": 1
+    }
+  },
+  "live_speed": {
+    "pro6000": {
+      "ms_per_round": "[PENDING FINAL QUALIFICATION RECEIPTS]",
+      "tau": "[PENDING FINAL QUALIFICATION RECEIPTS]",
+      "tokens_per_second": "[PENDING FINAL QUALIFICATION RECEIPTS]",
+      "concurrency": "[PENDING FINAL QUALIFICATION RECEIPTS]",
+      "prefill_tokens_per_second": "[PENDING FINAL QUALIFICATION RECEIPTS]"
+    },
+    "spark": {
+      "ms_per_round": "[PENDING FINAL QUALIFICATION RECEIPTS]",
+      "tau": "[PENDING FINAL QUALIFICATION RECEIPTS]",
+      "tokens_per_second": "[PENDING FINAL QUALIFICATION RECEIPTS]",
+      "concurrency": "[PENDING FINAL QUALIFICATION RECEIPTS]",
+      "prefill_tokens_per_second": "[PENDING FINAL QUALIFICATION RECEIPTS]"
+    }
+  }
+}
