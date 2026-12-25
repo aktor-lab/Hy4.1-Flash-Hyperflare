@@ -9,7 +9,7 @@
 > [!IMPORTANT]
 > **Blackwell-only & Local NVMe SSD**: Hy4.1-Flash EXL3 requires a Blackwell GPU (`sm_120` RTX PRO 6000 96 GB on x86-64, or `sm_121` DGX Spark GB10 121 GiB UMA on Arm64) with compute capability `>= 12.0` and CUDA Toolkit `13.0+`. Pre-Blackwell GPUs (`RTX 4090`, `3090`, `A100`, `H100`) and 16-32 GB consumer cards are unsupported. Run `./install.sh --check` before downloading ~212 GB.
 >
-> Place `$work` (`--dir`), the 127 GB BF16 SSD-Engram shards, exported core cache and disk prefix cache on a **local NVMe SSD** with at least `220 GiB` free. **Do NOT use HDD, NAS, or network mounts.**
+> Place `$work` (`--dir`), the ~85 GB EXL3+DFly6 checkpoint, the ~127 GB (118.02 GiB) upstream BF16 SSD-Engram shards, exported core cache and disk prefix cache on a **local NVMe SSD** with at least `220 GiB` free. **Do NOT use HDD, NAS, or network mounts.**
 
 The installer checks compute capability 12.0+, at least 88,000 MiB on the discrete profile or 121 GiB on Spark, CUDA Toolkit 13.0+, Git, Python 3, `uv`, Rust `cargo`, `nvcc`, `hf` and 220 GiB free. Budget extra local NVMe room for build products, exported cores and the disk prefix cache. Configure read access to the private Git and HF repositories before downloading.
 
@@ -61,15 +61,29 @@ flare="$runtime/flare-cli/target/release/flare"
 
 ## 4. Download and inspect Candidate B
 
+Download the 11 consolidated EXL3+DFly6 shards plus metadata (~85 GB / 84.98 GB) from `aktor-lab/Hy4.1-Flash-EXL3-4.0bpw` and the four unmodified BF16 Engram shards (~127 GB / 118.02 GiB) directly from `tencent/Hy4.1-flash` at pinned revision `e08355106a4203e212bc512c809912a28d2509ff` into the same local directory:
+
 ```bash
 model="$work/weights/Hy4.1-Flash-EXL3-4.0bpw"
 hf download aktor-lab/Hy4.1-Flash-EXL3-4.0bpw --local-dir "$model"
-python3 "$kit/scripts/check_checkpoint.py" "$model" dfly6
+hf download tencent/Hy4.1-flash \
+  --revision e08355106a4203e212bc512c809912a28d2509ff \
+  --include model-00001-of-00132.safetensors \
+  --include model-00040-of-00132.safetensors \
+  --include model-00072-of-00132.safetensors \
+  --include model-00102-of-00132.safetensors \
+  --local-dir "$model"
+python3 "$kit/scripts/check_checkpoint.py" "$model" dfly6 \
+  --link-engram --verify-checksums --pin "$kit/ENGINE_PIN.json"
 ```
 
-The staging snapshot consolidates the four EXL3 overlays and DFly6. Keep the four `ngram_bf16_*` shards alongside the index. The checker inspects the configuration, indexed files, vision keys, Engram layers and drafter format. This is a structural check. Record the HF revision and verify file hashes against the distributor's receipts when available.
+Fetching the four Engram shards directly from Tencent avoids duplicating and re-hosting 127 GB of bit-identical upstream weights while keeping `aktor-lab/Hy4.1-Flash-EXL3-4.0bpw` focused on our 84.98 GB EXL3 + Hessian DFly6 checkpoint and metadata. There is zero filename collision between the 11 EXL3 shards (`model-00001-of-00011.safetensors` through `model-00011-of-00011.safetensors`) and the four upstream Engram shards (`model-00001-of-00132.safetensors`, `model-00040-of-00132.safetensors`, `model-00072-of-00132.safetensors`, `model-00102-of-00132.safetensors`).
 
-**Alternate drafters** use the same Candidate B backbone and vision weights with matching DFly2.1 layers. To use `--drafter fp8` or `--drafter bf16`, place the complete corresponding consolidated snapshot in `$work/weights/fp8` or `$work/weights/bf16`. The installer validates those local tensors. The default HF package supplies only DFly6. To disable drafting on that package, use `--drafter off`.
+Hyperflare resolves whatever shard names `model.safetensors.index.json` lists. When the index points directly at `model-00*-of-00132.safetensors`, `check_checkpoint.py --link-engram` creates zero symlinks. When an index uses legacy `ngram_bf16_0X_model-00*-of-00132.safetensors` names, `--link-engram` creates deterministic relative symlinks (for example `ngram_bf16_00_model-00102-of-00132.safetensors -> model-00102-of-00132.safetensors`) without overwriting existing regular files.
+
+`check_checkpoint.py` validates the configuration, indexed files, vision keys, Engram layers and drafter format. With `--verify-checksums` (enabled by default in `install.sh`; pass `--skip-checksums` to omit hashing on repeat runs), it streams SHA-256 verification for every entry in `SHA256SUMS.txt` when present (add `--require-sha256sums` to require it) and always verifies the exact byte size and SHA-256 digest of all four pinned upstream Engram shards recorded in [ENGINE_PIN.json](../ENGINE_PIN.json).
+
+**Alternate drafters** use the same Candidate B backbone and vision weights with matching DFly2.1 layers. To use `--drafter fp8` or `--drafter bf16`, place the complete corresponding consolidated snapshot in `$work/weights/fp8` or `$work/weights/bf16`. The installer validates those local tensors and checks the four pinned Engram shards unless `--skip-checksums` is set. The default HF package supplies only DFly6. To disable drafting on that package, use `--drafter off`.
 
 ## 5. Export the core
 

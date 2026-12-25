@@ -3,7 +3,7 @@
 Both wrappers call [install.sh](../install.sh) with a fixed target profile. The matching JSON files describe the default export and serving arguments. Run from the repository root.
 
 > [!IMPORTANT]
-> **Blackwell-only (`sm_120` / `sm_121`, CC >= 12.0, CUDA 13.0+) & Local NVMe SSD (`>= 220 GiB` free)**: run `./install.sh --check` before downloading ~212 GB. Do NOT place `--dir`, prefix cache, or the 127 GB SSD-Engram shards on HDD or NAS/network mounts.
+> **Blackwell-only (`sm_120` / `sm_121`, CC >= 12.0, CUDA 13.0+) & Local NVMe SSD (`>= 220 GiB` free)**: run `./install.sh --check` before downloading ~212 GB (~85 GB EXL3+DFly6 from `aktor-lab/Hy4.1-Flash-EXL3-4.0bpw` + ~127 GB four unmodified upstream BF16 Engram shards from `tencent/Hy4.1-flash` at revision `e08355106a4203e212bc512c809912a28d2509ff`). Do NOT place `--dir`, prefix cache, or the 127 GB SSD-Engram shards on HDD or NAS/network mounts.
 
 | Profile | Manifest | Preview |
 | --- | --- | --- |
@@ -12,10 +12,11 @@ Both wrappers call [install.sh](../install.sh) with a fixed target profile. The 
 
 Replace `--dry-run` with `--check` on the target machine. Omit both flags to build, export and serve. [Manual setup](../docs/MANUAL_INSTALL.md) covers private staging access, matching alternative checkpoints, pin verification and agentic tool-calling curl examples (`reasoning_effort` and `strict: true` schemas).
 
+- **Weights & verification** fetch the 11 EXL3+DFly6 shards (`84.98 GB`) from `aktor-lab/Hy4.1-Flash-EXL3-4.0bpw` and the four unmodified upstream BF16 Engram shards (`118.02 GiB` / ~127 GB, `model-00{001,040,072,102}-of-00132.safetensors`) directly from `tencent/Hy4.1-flash` (`e08355106a4203e212bc512c809912a28d2509ff`) into the same `--local-dir` (zero filename collision; avoids re-hosting 127 GB of bit-identical upstream weights). `scripts/check_checkpoint.py --link-engram --verify-checksums` links legacy `ngram_bf16_0X_` aliases only if `model.safetensors.index.json` references them and verifies SHA-256 digests automatically (pass `--skip-checksums` to skip hashing).
 - **Export** uses `--engram-storage disk --kv-cache-dtype fp8 --speculative-method dfly21 --mtp-draft-tokens 3`. SigLIP2 vision stays enabled. DFly2.1 uses adaptive `confidence_head_with_lc`. The Hy frontend selects `HY_V4_ARGUMENT_TAGS` (wire-11).
 - **Serve** uses `--embedding-table-storage disk --kv-cache-limit memory --prefix-cache-disk <dir>/prefix_cache --mtp-draft-tokens 3`. `--kv-cache-limit memory` fills available GPU memory for a large shared FP8 KV pool up to full 1M+ shared tokens while exporting the native `1,048,576` context. Disk prefix caching is enabled by default on local NVMe (and also written to `[paths] prefix_cache` in `export-config.toml`).
 - **DGX Spark reserve** defaults to `--memory-limit -16G` (recommended `10-16 GiB`, e.g. `-10G` to `-16G`) so the OS and NVMe Engram page cache do not cause host swap thrash at 1M context on the 121 GiB UMA pool. RTX PRO 6000 leaves `--memory-limit` unset unless explicitly passed.
-- **Overrides** include `--device`, `--kv-cache-limit`, `--context` (maps to `--kv-cache-limit N` when `--kv-cache-limit` is unset), `--prefix-cache-disk <DIR|off>`, `--prefix-cache-memory <SIZE>`, `--max-concurrency`, `--memory-limit`, `--two-stage-lm-head`, `--host`, `--port`, `--dir` and `--export-only`.
+- **Overrides** include `--device`, `--kv-cache-limit`, `--context` (maps to `--kv-cache-limit N` when `--kv-cache-limit` is unset), `--prefix-cache-disk <DIR|off>`, `--prefix-cache-memory <SIZE>`, `--max-concurrency`, `--memory-limit`, `--two-stage-lm-head`, `--skip-checksums`, `--host`, `--port`, `--dir` and `--export-only`.
 
 ```bash
 ./recipes/start-dgx-spark-tp1.sh --dry-run --memory-limit -12G --context 262144

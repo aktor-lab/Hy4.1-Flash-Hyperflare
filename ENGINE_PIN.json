@@ -37,7 +37,51 @@
         31
       ],
       "shards": 4,
-      "storage": "disk"
+      "storage": "disk",
+      "upstream_repo": "tencent/Hy4.1-flash",
+      "upstream_revision": "e08355106a4203e212bc512c809912a28d2509ff",
+      "upstream_shards": [
+        {
+          "layer_1based": 1,
+          "layer_0based": 1,
+          "ordinal": 0,
+          "tensor_key": "model.layers.1.engram_layer.multi_head_embedding.embedding.weight",
+          "filename": "model-00102-of-00132.safetensors",
+          "legacy_alias": "ngram_bf16_00_model-00102-of-00132.safetensors",
+          "size_bytes": 31678921112,
+          "sha256": "eaa46c6446f4074bdc1ad58e7740579706231c0923e0ca5f0ea243af16dcbd1b"
+        },
+        {
+          "layer_1based": 11,
+          "layer_0based": 11,
+          "ordinal": 1,
+          "tensor_key": "model.layers.11.engram_layer.multi_head_embedding.embedding.weight",
+          "filename": "model-00072-of-00132.safetensors",
+          "legacy_alias": "ngram_bf16_01_model-00072-of-00132.safetensors",
+          "size_bytes": 31679809688,
+          "sha256": "41465ab1dcb2013f5cfd680391f80b64fc8c00912c36f2cfb382d1f9c62f1da0"
+        },
+        {
+          "layer_1based": 21,
+          "layer_0based": 21,
+          "ordinal": 2,
+          "tensor_key": "model.layers.21.engram_layer.multi_head_embedding.embedding.weight",
+          "filename": "model-00040-of-00132.safetensors",
+          "legacy_alias": "ngram_bf16_02_model-00040-of-00132.safetensors",
+          "size_bytes": 31680784664,
+          "sha256": "52cb7a7910fd1b2195404d08c51c091c2dfcf99828a92277684d0c7deb35936b"
+        },
+        {
+          "layer_1based": 31,
+          "layer_0based": 31,
+          "ordinal": 3,
+          "tensor_key": "model.layers.31.engram_layer.multi_head_embedding.embedding.weight",
+          "filename": "model-00001-of-00132.safetensors",
+          "legacy_alias": "ngram_bf16_03_model-00001-of-00132.safetensors",
+          "size_bytes": 31681717016,
+          "sha256": "b6d03dab94c06042dfd5a06389cb3465c91e545a2488b198b6c0f2a0a11a145a"
+        }
+      ]
     },
     "vision": {
       "encoder": "SigLIP2-So400m-Patch16-Res512",
@@ -78,6 +122,10 @@
     "codebook": "mul1",
     "anchor_bpw": 4,
     "effective_bpw": 4.1821,
+    "consolidated_shards": 11,
+    "consolidated_bytes": 84983734986,
+    "hosts_engram_shards": false,
+    "engram_source": "tencent/Hy4.1-flash",
     "overlays": [
       {
         "name": "ov_head_l00",

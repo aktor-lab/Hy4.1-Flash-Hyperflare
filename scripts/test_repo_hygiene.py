@@ -68,10 +68,63 @@ def verify_pins():
         ("runtime", "tool_parser", "HY_V4_ARGUMENT_TAGS"),
         ("quant", "repo", "aktor-lab/Hy4.1-Flash-EXL3-4.0bpw"),
         ("quant", "effective_bpw", 4.1821),
+        ("quant", "consolidated_shards", 11),
+        ("quant", "consolidated_bytes", 84983734986),
+        ("quant", "hosts_engram_shards", False),
+        ("quant", "engram_source", "tencent/Hy4.1-flash"),
         ("memory", "resident_stack_gib", 78.97),
         ("memory", "engram_vram_bytes", 0),
     ):
         require(p[section][key] == value, f"unexpected {section}.{key}")
+    engram = p["model"]["engram"]
+    require(engram.get("upstream_repo") == "tencent/Hy4.1-flash",
+            "unexpected model.engram.upstream_repo")
+    require(engram.get("upstream_revision") == "e08355106a4203e212bc512c809912a28d2509ff",
+            "unexpected model.engram.upstream_revision")
+    expected_shards = [
+        {
+            "layer_1based": 1,
+            "layer_0based": 1,
+            "ordinal": 0,
+            "tensor_key": "model.layers.1.engram_layer.multi_head_embedding.embedding.weight",
+            "filename": "model-00102-of-00132.safetensors",
+            "legacy_alias": "ngram_bf16_00_model-00102-of-00132.safetensors",
+            "size_bytes": 31678921112,
+            "sha256": "eaa46c6446f4074bdc1ad58e7740579706231c0923e0ca5f0ea243af16dcbd1b",
+        },
+        {
+            "layer_1based": 11,
+            "layer_0based": 11,
+            "ordinal": 1,
+            "tensor_key": "model.layers.11.engram_layer.multi_head_embedding.embedding.weight",
+            "filename": "model-00072-of-00132.safetensors",
+            "legacy_alias": "ngram_bf16_01_model-00072-of-00132.safetensors",
+            "size_bytes": 31679809688,
+            "sha256": "41465ab1dcb2013f5cfd680391f80b64fc8c00912c36f2cfb382d1f9c62f1da0",
+        },
+        {
+            "layer_1based": 21,
+            "layer_0based": 21,
+            "ordinal": 2,
+            "tensor_key": "model.layers.21.engram_layer.multi_head_embedding.embedding.weight",
+            "filename": "model-00040-of-00132.safetensors",
+            "legacy_alias": "ngram_bf16_02_model-00040-of-00132.safetensors",
+            "size_bytes": 31680784664,
+            "sha256": "52cb7a7910fd1b2195404d08c51c091c2dfcf99828a92277684d0c7deb35936b",
+        },
+        {
+            "layer_1based": 31,
+            "layer_0based": 31,
+            "ordinal": 3,
+            "tensor_key": "model.layers.31.engram_layer.multi_head_embedding.embedding.weight",
+            "filename": "model-00001-of-00132.safetensors",
+            "legacy_alias": "ngram_bf16_03_model-00001-of-00132.safetensors",
+            "size_bytes": 31681717016,
+            "sha256": "b6d03dab94c06042dfd5a06389cb3465c91e545a2488b198b6c0f2a0a11a145a",
+        },
+    ]
+    require(engram.get("upstream_shards") == expected_shards,
+            "unexpected model.engram.upstream_shards")
     pro_mem = p["memory"]["pro6000"]
     require(pro_mem.get("kv_cache_limit") == "memory"
             and pro_mem.get("prefix_cache_disk") is True
@@ -194,6 +247,10 @@ def verify_profile(path):
     plan = subprocess.check_output(["./install.sh", "--dry-run", "--gpu", profile["profile"]],
                                    text=True)
     require(profile["model"] in plan, "model mismatch")
+    require("tencent/Hy4.1-flash" in plan
+            and "e08355106a4203e212bc512c809912a28d2509ff" in plan
+            and "check_checkpoint.py" in plan,
+            "upstream Engram download or checkpoint check missing from installer dry-run")
     for key, command in (("export_args", "ignition export"), ("run_args", "flare run")):
         line = next(s for s in plan.splitlines() if command in s)
         args = shlex.split(line)
@@ -216,6 +273,38 @@ def verify_toml():
     require(config["memory"]["kv_cache_limit"] == "memory", "shared KV budget")
     require(config.get("paths", {}).get("prefix_cache") == "./.hy41-flash/prefix_cache",
             "local NVMe disk prefix cache path")
+
+
+def verify_install_no_heredocs():
+    text = Path("install.sh").read_text(encoding="utf-8")
+    require("<<" not in text, "heredocs (<< / <<<) are forbidden in install.sh")
+
+
+def verify_engram_docs():
+    pin = read_json("ENGINE_PIN.json")
+    rev = pin["model"]["engram"]["upstream_revision"]
+    shards = [s["filename"] for s in pin["model"]["engram"]["upstream_shards"]]
+    for doc in ("README.md", "docs/MANUAL_INSTALL.md"):
+        text = Path(doc).read_text(encoding="utf-8")
+        for needle in (
+            "hf download aktor-lab/Hy4.1-Flash-EXL3-4.0bpw",
+            "hf download tencent/Hy4.1-flash",
+            rev,
+            *shards,
+            "check_checkpoint.py",
+            "--link-engram",
+            "--verify-checksums",
+        ):
+            require(needle in text, f"{doc} missing {needle!r}")
+    recipes_doc = Path("recipes/README.md").read_text(encoding="utf-8")
+    for needle in (
+        "aktor-lab/Hy4.1-Flash-EXL3-4.0bpw",
+        "tencent/Hy4.1-flash",
+        rev,
+        "check_checkpoint.py",
+        "--skip-checksums",
+    ):
+        require(needle in recipes_doc, f"recipes/README.md missing {needle!r}")
 
 
 def verify_text(text):
@@ -295,6 +384,8 @@ def main():
     check("aktor manifest", verify_manifest)
     check("banner copy", verify_copy)
     check("runtime TOML", verify_toml)
+    check("install.sh zero heredocs", verify_install_no_heredocs)
+    check("two-command Engram download docs", verify_engram_docs)
     profiles = set(Path("recipes").glob("*.json"))
     profiles.update(Path("recipes") / f for f in ["rtx-pro-6000-96gb.json", "dgx-spark-gb10-tp1.json"])
     for path in sorted(profiles):

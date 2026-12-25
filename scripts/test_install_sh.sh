@@ -5,6 +5,7 @@ set -euo pipefail
 export CUDA_VISIBLE_DEVICES=""
 unset HY41_INSTALL_MOCK_GPU HY41_INSTALL_MOCK_ARCH HY41_INSTALL_MOCK_FREE_DISK_GB
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
+repo_root=$PWD
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 export HOME=$tmp PATH="$tmp/bin:$PATH"
@@ -35,7 +36,8 @@ for script in install.sh recipes/start-*.sh; do
 done
 capture ./install.sh --help
 for needle in '--memory-limit' '--kv-cache-limit' '--prefix-cache-disk' \
-    '--prefix-cache-memory' 'CC >= 12.0' 'local NVMe' 'HDD' 'NAS'; do
+    '--prefix-cache-memory' '--skip-checksums' 'CC >= 12.0' 'local NVMe' 'HDD' 'NAS' \
+    'aktor-lab/Hy4.1-Flash-EXL3-4.0bpw' 'tencent/Hy4.1-flash'; do
   test_case "help $needle" ok "$needle"
 done
 
@@ -87,9 +89,24 @@ case ${0##*/} in
     dst="$(dirname "${!#}")/target/release"
     mkdir -p "$dst"
     ln -sf "$HOME/bin/fake" "$dst/flare" ;;
-  hf) [[ $1 == download && $2 == aktor-lab/Hy4.1-Flash-EXL3-4.0bpw && $3 == --local-dir ]]
+  hf)
+    printf "%s\n" "$*" >> "$HOME/hf_calls.log"
+    if [[ $# == 4 && $1 == download && $2 == aktor-lab/Hy4.1-Flash-EXL3-4.0bpw && $3 == --local-dir ]]; then
       mkdir -p "$4"
-      cp "$HOME/model/"* "$4/" ;;
+      cp "${TEST_QUANT_SRC:-$HOME/quant_direct}/"* "$4/"
+    elif [[ $# == 14 && $1 == download && $2 == tencent/Hy4.1-flash \
+        && $3 == --revision && $4 == e08355106a4203e212bc512c809912a28d2509ff \
+        && $5 == --include && $6 == model-00001-of-00132.safetensors \
+        && $7 == --include && $8 == model-00040-of-00132.safetensors \
+        && $9 == --include && ${10} == model-00072-of-00132.safetensors \
+        && ${11} == --include && ${12} == model-00102-of-00132.safetensors \
+        && ${13} == --local-dir ]]; then
+      mkdir -p "${14}"
+      cp "${TEST_ENGRAM_SRC:-$HOME/engram_good}/"* "${14}/"
+    else
+      echo "unexpected hf args: $*" >&2
+      exit 91
+    fi ;;
   flare) [[ $1 == run && $2 == "$HOME/core" ]]
          echo "served $*" ;;
   *) exit 90 ;;
@@ -126,7 +143,14 @@ test_case 'test variables cannot bypass installation checks' rejected 'Mocks are
 for gpu in pro6000 spark; do
   capture ./install.sh --gpu "$gpu" --dry-run --dir "$tmp/not created"
   for needle in "$gpu" 'feat/hy41-flash-exl3' '01dd5807' '8d91a136' \
-      'hf download aktor-lab/Hy4.1-Flash-EXL3-4.0bpw' '--gpus 0' '--engram-storage disk' \
+      'hf download aktor-lab/Hy4.1-Flash-EXL3-4.0bpw' \
+      'hf download tencent/Hy4.1-flash --revision e08355106a4203e212bc512c809912a28d2509ff' \
+      '--include model-00001-of-00132.safetensors' \
+      '--include model-00040-of-00132.safetensors' \
+      '--include model-00072-of-00132.safetensors' \
+      '--include model-00102-of-00132.safetensors' \
+      'check_checkpoint.py' '--link-engram' '--verify-checksums' \
+      '--gpus 0' '--engram-storage disk' \
       '--kv-cache-dtype fp8' '--speculative-method dfly21' '--mtp-draft-tokens 3' \
       'HY_V4_ARGUMENT_TAGS wire-11' 'SigLIP2 enabled' 'flare run <EXPORTED_CORE_DIR>' \
       '--embedding-table-storage disk' '--kv-cache-limit memory' '--prefix-cache-disk' \
@@ -142,6 +166,9 @@ for gpu in pro6000 spark; do
     test_case 'pro6000 no forced memory limit' absent '--memory-limit'
   fi
 done
+capture ./install.sh --gpu pro6000 --dry-run --skip-checksums
+test_case 'dry-run skip-checksums keeps link-engram' ok '--link-engram'
+test_case 'dry-run skip-checksums omits verify-checksums' absent '--verify-checksums'
 mock "$pro" x86_64 0 --dry-run
 test_case 'detect PRO 6000' ok '| pro6000 |'
 test_case 'detect PRO 6000 no forced memory limit' absent '--memory-limit'
@@ -185,6 +212,7 @@ for fmt in fp8 bf16; do
   capture ./install.sh --dry-run --gpu pro6000 --drafter "$fmt"
   test_case "$fmt checkpoint" ok "/weights/$fmt"
   test_case "$fmt does not download dfly6" absent 'hf download'
+  test_case "$fmt dry-run checks checkpoint" ok 'check_checkpoint.py'
 done
 capture ./install.sh --gpu spark --dry-run --export-only
 test_case 'export plan' ok 'ignition export'
@@ -198,32 +226,206 @@ test_case 'missing argument' rejected 'Missing value'
 capture ./install.sh --typo
 test_case 'unknown flag' rejected 'Unknown option'
 
-# Exercise the entire launch path in a temporary directory, including
-# successful and failed pin checks, a stub HF snapshot and a core path.
-mkdir "$tmp/model" "$tmp/core"
+# Build a temp repo copy with a small mock ENGINE_PIN.json (real SHA-256 and
+# byte sizes for small mock shards) so real checksum verification runs
+# end-to-end without any bypass env vars.
+mkdir -p "$tmp/repo/scripts" "$tmp/quant_direct" "$tmp/quant_legacy" \
+  "$tmp/engram_good" "$tmp/engram_bad_digest" "$tmp/core"
+cp "$repo_root/install.sh" "$tmp/repo/install.sh"
+cp "$repo_root/scripts/check_checkpoint.py" "$tmp/repo/scripts/check_checkpoint.py"
+chmod +x "$tmp/repo/install.sh"
+
+python3 -c '
+import hashlib, json, pathlib, sys
+
+repo_pin_path = pathlib.Path(sys.argv[1])
+tmp = pathlib.Path(sys.argv[2])
+pin = json.loads(repo_pin_path.read_text(encoding="utf-8"))
+
+engram_good = tmp / "engram_good"
+engram_bad = tmp / "engram_bad_digest"
+quant_direct = tmp / "quant_direct"
+quant_legacy = tmp / "quant_legacy"
+
+engram_payloads = {}
+for idx, spec in enumerate(pin["model"]["engram"]["upstream_shards"]):
+    fname = spec["filename"]
+    data = (f"MOCK-ENGRAM-SHARD-{idx}-{fname}\n" * 64).encode("utf-8")
+    (engram_good / fname).write_bytes(data)
+    bad = bytearray(data)
+    bad[0] ^= 0xFF
+    (engram_bad / fname).write_bytes(bytes(bad) if idx == 0 else data)
+    spec["size_bytes"] = len(data)
+    spec["sha256"] = hashlib.sha256(data).hexdigest()
+    engram_payloads[fname] = data
+
+(tmp / "repo" / "ENGINE_PIN.json").write_text(json.dumps(pin, indent=2) + "\n", encoding="utf-8")
+
+cfg = dict(
+    model_type="hy_v4_flash",
+    vision_config={"encoder": "SigLIP2"},
+    dfly_confidence_head_with_lc=True,
+    dfly_num_hidden_layers=5,
+    quantization_config=dict(quant_method="exl3", codebook="mul1", bits=4.1821, mtp_bits=6, ngram_bits=16),
+)
+quant_bytes = b"MOCK-EXL3-CONSOLIDATED-SHARD-01" * 16
+quant_name = "model-00001-of-00011.safetensors"
+
+def make_quant(dest, use_legacy):
+    weights = {"vit.layers.0": quant_name}
+    for i in range(5):
+        weights[f"model.dfly_layers.{i}.mlp.down_proj.trellis"] = quant_name
+    for spec in pin["model"]["engram"]["upstream_shards"]:
+        weights[spec["tensor_key"]] = spec["legacy_alias"] if use_legacy else spec["filename"]
+    (dest / quant_name).write_bytes(quant_bytes)
+    cfg_path = dest / "config.json"
+    idx_path = dest / "model.safetensors.index.json"
+    cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+    idx_path.write_text(json.dumps({"weight_map": weights}), encoding="utf-8")
+    sums = [
+        f"{hashlib.sha256(cfg_path.read_bytes()).hexdigest()}  config.json",
+        f"{hashlib.sha256(idx_path.read_bytes()).hexdigest()}  model.safetensors.index.json",
+        f"{hashlib.sha256(quant_bytes).hexdigest()}  {quant_name}",
+    ]
+    for spec in pin["model"]["engram"]["upstream_shards"]:
+        name = spec["legacy_alias"] if use_legacy else spec["filename"]
+        digest = spec["sha256"]
+        sums.append(f"{digest}  {name}")
+    (dest / "SHA256SUMS.txt").write_text("\n".join(sums) + "\n", encoding="utf-8")
+
+make_quant(quant_direct, use_legacy=False)
+make_quant(quant_legacy, use_legacy=True)
+' "$repo_root/ENGINE_PIN.json" "$tmp"
+
+mock_pin="$tmp/repo/ENGINE_PIN.json"
+
+# Direct check_checkpoint.py unit tests covering both layouts and all checksum failure modes.
+make_case_dir() {
+  local dst=$1 src_quant=$2 src_engram=$3
+  rm -rf -- "$dst"
+  mkdir -p "$dst"
+  cp "$src_quant/"* "$dst/"
+  cp "$src_engram/"* "$dst/"
+}
+
+# 1. Direct upstream index -> passes with ZERO symlinks created.
+make_case_dir "$tmp/case_direct" "$tmp/quant_direct" "$tmp/engram_good"
+capture python3 scripts/check_checkpoint.py "$tmp/case_direct" dfly6 --link-engram --verify-checksums --pin "$mock_pin"
+test_case 'direct upstream index passes with SHA256SUMS.txt' ok ''
+test_case 'direct upstream index creates zero legacy symlinks' bash -c \
+  'shopt -s nullglob; files=("$1"/ngram_bf16_*); (( ${#files[@]} == 0 ))' _ "$tmp/case_direct"
+
+# 2. Legacy alias index -> --link-engram creates exact relative symlinks and passes with SHA256SUMS.txt.
+make_case_dir "$tmp/case_legacy" "$tmp/quant_legacy" "$tmp/engram_good"
+capture python3 scripts/check_checkpoint.py "$tmp/case_legacy" dfly6 --link-engram --verify-checksums --pin "$mock_pin"
+test_case 'legacy alias index passes with SHA256SUMS.txt' ok ''
+test_case 'legacy alias index creates exact relative symlinks' python3 -c '
+import os, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+expected = {
+    "ngram_bf16_00_model-00102-of-00132.safetensors": "model-00102-of-00132.safetensors",
+    "ngram_bf16_01_model-00072-of-00132.safetensors": "model-00072-of-00132.safetensors",
+    "ngram_bf16_02_model-00040-of-00132.safetensors": "model-00040-of-00132.safetensors",
+    "ngram_bf16_03_model-00001-of-00132.safetensors": "model-00001-of-00132.safetensors",
+}
+for alias, target in expected.items():
+    p = root / alias
+    assert p.is_symlink(), f"expected symlink {p}"
+    assert os.readlink(p) == target, f"expected relative {target}, got {os.readlink(p)}"
+' "$tmp/case_legacy"
+
+# 3. Pre-bundled regular file at legacy_alias is NEVER overwritten by --link-engram.
+make_case_dir "$tmp/case_prebundled" "$tmp/quant_legacy" "$tmp/engram_good"
+rm -f "$tmp/case_prebundled/SHA256SUMS.txt"
+cp "$tmp/engram_good/model-00102-of-00132.safetensors" \
+   "$tmp/case_prebundled/ngram_bf16_00_model-00102-of-00132.safetensors"
+capture python3 scripts/check_checkpoint.py "$tmp/case_prebundled" dfly6 --link-engram --verify-checksums --pin "$mock_pin"
+test_case 'pre-bundled regular file passes link-engram' ok 'absent'
+test_case 'pre-bundled regular file is never overwritten' test ! -L "$tmp/case_prebundled/ngram_bf16_00_model-00102-of-00132.safetensors"
+
+# 4. Absent SHA256SUMS.txt -> passes by default with notice, fails with --require-sha256sums.
+make_case_dir "$tmp/case_no_sums" "$tmp/quant_direct" "$tmp/engram_good"
+rm -f "$tmp/case_no_sums/SHA256SUMS.txt"
+capture python3 scripts/check_checkpoint.py "$tmp/case_no_sums" dfly6 --link-engram --verify-checksums --pin "$mock_pin"
+test_case 'absent SHA256SUMS.txt passes with notice' ok 'SHA256SUMS.txt is absent'
+capture python3 scripts/check_checkpoint.py "$tmp/case_no_sums" dfly6 --link-engram --verify-checksums --require-sha256sums --pin "$mock_pin"
+test_case 'absent SHA256SUMS.txt rejected with --require-sha256sums' rejected 'missing required'
+
+# 5. Corrupted upstream Engram shard digest (same size, flipped byte).
+make_case_dir "$tmp/case_bad_digest" "$tmp/quant_direct" "$tmp/engram_bad_digest"
+rm -f "$tmp/case_bad_digest/SHA256SUMS.txt"
+capture python3 scripts/check_checkpoint.py "$tmp/case_bad_digest" dfly6 --link-engram --verify-checksums --pin "$mock_pin"
+test_case 'corrupted upstream Engram digest fails' rejected 'Engram shard SHA-256 mismatch'
+
+# 6. Wrong Engram shard size.
+make_case_dir "$tmp/case_bad_size" "$tmp/quant_direct" "$tmp/engram_good"
+rm -f "$tmp/case_bad_size/SHA256SUMS.txt"
+printf 'X' >> "$tmp/case_bad_size/model-00072-of-00132.safetensors"
+capture python3 scripts/check_checkpoint.py "$tmp/case_bad_size" dfly6 --link-engram --verify-checksums --pin "$mock_pin"
+test_case 'wrong upstream Engram size fails' rejected 'Engram shard size mismatch'
+
+# 7. Corrupted SHA256SUMS.txt entry.
+make_case_dir "$tmp/case_bad_sums" "$tmp/quant_direct" "$tmp/engram_good"
+python3 -c '
+import pathlib, sys
+p = pathlib.Path(sys.argv[1]) / "SHA256SUMS.txt"
+lines = p.read_text().splitlines()
+lines[0] = "0" * 64 + lines[0][64:]
+p.write_text("\n".join(lines) + "\n")
+' "$tmp/case_bad_sums"
+capture python3 scripts/check_checkpoint.py "$tmp/case_bad_sums" dfly6 --link-engram --verify-checksums --pin "$mock_pin"
+test_case 'corrupted SHA256SUMS.txt entry fails' rejected 'SHA-256 mismatch'
+
+# 8. Missing file listed in SHA256SUMS.txt.
+make_case_dir "$tmp/case_missing_sums" "$tmp/quant_direct" "$tmp/engram_good"
+printf '%064d  does-not-exist.safetensors\n' 0 >> "$tmp/case_missing_sums/SHA256SUMS.txt"
+capture python3 scripts/check_checkpoint.py "$tmp/case_missing_sums" dfly6 --link-engram --verify-checksums --pin "$mock_pin"
+test_case 'missing file in SHA256SUMS.txt fails' rejected 'missing file listed in SHA256SUMS.txt'
+
+# 9. Path traversal (../) in SHA256SUMS.txt.
+make_case_dir "$tmp/case_traversal" "$tmp/quant_direct" "$tmp/engram_good"
+printf '%064d  ../escaped.txt\n' 0 >> "$tmp/case_traversal/SHA256SUMS.txt"
+capture python3 scripts/check_checkpoint.py "$tmp/case_traversal" dfly6 --link-engram --verify-checksums --pin "$mock_pin"
+test_case 'path traversal in SHA256SUMS.txt fails' rejected 'path traversal rejected'
+
+# 10. Unexpected / unsafe Engram path in weight_map rejected by --link-engram.
+make_case_dir "$tmp/case_bad_engram_map" "$tmp/quant_direct" "$tmp/engram_good"
 python3 -c '
 import json, pathlib, sys
-p = pathlib.Path(sys.argv[1])
-cfg = dict(model_type="hy_v4_flash", vision_config={"encoder":"SigLIP2"},
-           dfly_confidence_head_with_lc=True, dfly_num_hidden_layers=5,
-           quantization_config=dict(quant_method="exl3", codebook="mul1", bits=4.1821, mtp_bits=6, ngram_bits=16))
-m = {"vit.layers.0":"model"}
-for i in range(5):
-    m[f"model.dfly_layers.{i}.mlp.down_proj.trellis"] = "model"
-for i in [1,11,21,31]:
-    m[f"model.layers.{i}.engram_layer.multi_head_embedding.embedding.weight"] = str(i)
-for shard in set(m.values()):
-    (p / shard).touch()
-(p / "config.json").write_text(json.dumps(cfg))
-(p / "model.safetensors.index.json").write_text(json.dumps(dict(weight_map=m)))
-' "$tmp/model"
+p = pathlib.Path(sys.argv[1]) / "model.safetensors.index.json"
+idx = json.loads(p.read_text())
+idx["weight_map"]["model.layers.1.engram_layer.multi_head_embedding.embedding.weight"] = "../evil.safetensors"
+p.write_text(json.dumps(idx))
+' "$tmp/case_bad_engram_map"
+capture python3 scripts/check_checkpoint.py "$tmp/case_bad_engram_map" dfly6 --link-engram --pin "$mock_pin"
+test_case 'unsafe Engram path in weight_map rejected' rejected 'unexpected or unsafe Engram path'
+
+# End-to-end mock install.sh runs using the temp repo copy with real checksum verification.
 work="$tmp/work space"
-capture ./install.sh --dir "$work"
+rm -f "$tmp/hf_calls.log"
+capture "$tmp/repo/install.sh" --dir "$work"
 test_case 'simulated full export and serve' ok "served run $tmp/core"
 test_case 'selected device and storage' ok '--gpus 0 --engram-storage disk'
 test_case 'simulated serves kv-cache-limit memory' ok '--kv-cache-limit memory'
 test_case 'simulated serves prefix-cache-disk' ok "--prefix-cache-disk $work/prefix_cache"
 test_case 'simulated creates prefix_cache dir' test -d "$work/prefix_cache"
+test_case 'simulated invokes both hf downloads (quant + upstream engram)' python3 -c '
+import pathlib, sys
+lines = pathlib.Path(sys.argv[1]).read_text().splitlines()
+model_dir = sys.argv[2]
+assert len(lines) == 2, lines
+assert lines[0] == f"download aktor-lab/Hy4.1-Flash-EXL3-4.0bpw --local-dir {model_dir}", lines[0]
+assert lines[1] == (
+    "download tencent/Hy4.1-flash --revision e08355106a4203e212bc512c809912a28d2509ff "
+    "--include model-00001-of-00132.safetensors "
+    "--include model-00040-of-00132.safetensors "
+    "--include model-00072-of-00132.safetensors "
+    "--include model-00102-of-00132.safetensors "
+    f"--local-dir {model_dir}"
+), lines[1]
+' "$tmp/hf_calls.log" "$work/weights/Hy4.1-Flash-EXL3-4.0bpw"
+test_case 'simulated direct layout creates zero symlinks' bash -c \
+  'shopt -s nullglob; files=("$1"/ngram_bf16_*); (( ${#files[@]} == 0 ))' _ "$work/weights/Hy4.1-Flash-EXL3-4.0bpw"
 test_case 'simulated writes core_cache and prefix_cache to export-config.toml' python3 -c '
 import sys, tomllib
 cfg = tomllib.load(open(sys.argv[1], "rb"))
@@ -231,7 +433,26 @@ assert cfg["paths"]["core_cache"] == sys.argv[2], cfg
 assert cfg["paths"]["prefix_cache"] == sys.argv[3], cfg
 ' "$work/cores/export-config.toml" "$work/cores" "$work/prefix_cache"
 test_case 'model file never passed to flare' absent "served run $work/weights"
-capture ./install.sh --dir "$work" --prefix-cache-disk off
+
+# Legacy alias end-to-end run through install.sh.
+work_legacy="$tmp/work_legacy"
+rm -f "$tmp/hf_calls.log"
+capture env TEST_QUANT_SRC="$tmp/quant_legacy" "$tmp/repo/install.sh" --dir "$work_legacy" --export-only
+test_case 'simulated legacy alias install export-only' ok 'Export complete'
+test_case 'simulated legacy alias created relative symlink' python3 -c '
+import os, pathlib, sys
+p = pathlib.Path(sys.argv[1]) / "ngram_bf16_00_model-00102-of-00132.safetensors"
+assert p.is_symlink() and os.readlink(p) == "model-00102-of-00132.safetensors"
+' "$work_legacy/weights/Hy4.1-Flash-EXL3-4.0bpw"
+
+# Corrupted upstream Engram shard fails live install.sh unless --skip-checksums is set.
+work_bad="$tmp/work_bad"
+capture env TEST_ENGRAM_SRC="$tmp/engram_bad_digest" "$tmp/repo/install.sh" --dir "$work_bad" --export-only
+test_case 'live install rejects corrupted upstream Engram shard' rejected 'SHA-256 mismatch'
+capture env TEST_ENGRAM_SRC="$tmp/engram_bad_digest" "$tmp/repo/install.sh" --dir "$work_bad" --export-only --skip-checksums
+test_case 'live install --skip-checksums bypasses hash check' ok 'Export complete'
+
+capture "$tmp/repo/install.sh" --dir "$work" --prefix-cache-disk off
 test_case 'simulated prefix-cache-disk off omits serve flag' absent '--prefix-cache-disk'
 test_case 'simulated prefix-cache-disk off omits TOML key' python3 -c '
 import sys, tomllib
@@ -239,44 +460,47 @@ cfg = tomllib.load(open(sys.argv[1], "rb"))
 assert cfg["paths"]["core_cache"] == sys.argv[2], cfg
 assert "prefix_cache" not in cfg["paths"], cfg
 ' "$work/cores/export-config.toml" "$work/cores"
-capture ./install.sh --dir "$work" --export-only --drafter off
+capture "$tmp/repo/install.sh" --dir "$work" --export-only --drafter off
 test_case 'simulated export only' ok 'Export complete'
 test_case 'no serving after export only' absent 'served run'
-capture env TEST_RUNTIME=bad ./install.sh --dir "$work"
+capture env TEST_RUNTIME=bad "$tmp/repo/install.sh" --dir "$work"
 test_case 'stale runtime' rejected 'Expected runtime 8d91a136'
-capture env TEST_BAD_EXPORT=1 ./install.sh --dir "$work"
+capture env TEST_BAD_EXPORT=1 "$tmp/repo/install.sh" --dir "$work"
 test_case 'missing export receipt' rejected 'Missing exported core'
-capture ./install.sh --dir "$work" --drafter fp8
+capture "$tmp/repo/install.sh" --dir "$work" --drafter fp8
 test_case 'missing FP8 snapshot' rejected 'expected fp8 checkpoint'
-capture python3 scripts/check_checkpoint.py "$tmp/model" bf16
+capture python3 scripts/check_checkpoint.py "$tmp/case_direct" bf16 --pin "$mock_pin"
 test_case 'DFly6 fails BF16 check' rejected 'missing bf16'
+
+# Pre-bundled fp8 and bf16 snapshots (with real pinned Engram digests).
 python3 -c '
-import json, pathlib, struct, sys
-source, dest = map(pathlib.Path,sys.argv[1:])
-for fmt, dtype in (("fp8","F8_E4M3"), ("bf16","BF16")):
+import json, pathlib, shutil, struct, sys
+quant_src, engram_src, dest = map(pathlib.Path, sys.argv[1:])
+for fmt, dtype in (("fp8", "F8_E4M3"), ("bf16", "BF16")):
     snapshot = dest / fmt
-    snapshot.mkdir()
-    cfg = json.loads((source / "config.json").read_text())
+    snapshot.mkdir(parents=True, exist_ok=True)
+    cfg = json.loads((quant_src / "config.json").read_text())
     cfg["quantization_config"]["mtp_bits"] = 8 if fmt == "fp8" else 16
     (snapshot / "config.json").write_text(json.dumps(cfg))
-    index = json.loads((source / "model.safetensors.index.json").read_text())
+    index = json.loads((quant_src / "model.safetensors.index.json").read_text())
     weights = index["weight_map"]
     header = {}
+    quant_shard = "model-00001-of-00011.safetensors"
     for i in range(5):
         mod = f"model.dfly_layers.{i}.mlp.down_proj"
         del weights[mod + ".trellis"]
-        weights[mod + ".weight"] = "model"
+        weights[mod + ".weight"] = quant_shard
         header[mod + ".weight"] = dict(dtype=dtype)
         if fmt == "fp8":
-            weights[mod + ".weight_scale_inv"] = "model"
+            weights[mod + ".weight_scale_inv"] = quant_shard
     raw = json.dumps(header).encode()
-    for shard in set(weights.values()):
-        (snapshot / shard).touch()
-    (snapshot / "model").write_bytes(struct.pack("<Q", len(raw)) + raw)
+    (snapshot / quant_shard).write_bytes(struct.pack("<Q", len(raw)) + raw)
+    for f in engram_src.iterdir():
+        shutil.copy2(f, snapshot / f.name)
     (snapshot / "model.safetensors.index.json").write_text(json.dumps(index))
-' "$tmp/model" "$work/weights"
+' "$tmp/quant_direct" "$tmp/engram_good" "$work/weights"
 for fmt in fp8 bf16; do
-  capture ./install.sh --dir "$work" --drafter "$fmt"
+  capture "$tmp/repo/install.sh" --dir "$work" --drafter "$fmt"
   test_case "simulated $fmt export" ok "ignition export $work/weights/$fmt"
   test_case "simulated $fmt launch" ok "served run $tmp/core"
 done

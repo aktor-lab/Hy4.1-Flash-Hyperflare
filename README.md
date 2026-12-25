@@ -20,7 +20,7 @@ The checkpoint, recipe branch and runtime commit require staging access. Final p
 > **Blackwell-Only & Local NVMe Check (run before downloading ~212 GB)**
 >
 > - **Blackwell-only GPU**: requires `sm_120` (RTX PRO 6000 Blackwell 96 GB, x86-64) or `sm_121` (DGX Spark GB10 121 GiB UMA, Arm64) with compute capability `>= 12.0` and CUDA Toolkit `13.0+`. Pre-Blackwell GPUs (`RTX 4090`, `3090`, `A100`, `H100`) and 16-32 GB consumer cards are unsupported. Run `./install.sh --check` FIRST so you do not waste a ~212 GB download.
-> - **Local NVMe SSD required**: keep at least `220 GiB` free on a local NVMe SSD for the EXL3 weights, 127 GB BF16 SSD-Engram shards, exported core and disk prefix cache. **Do NOT place `--dir` or Engram shards on HDD or NAS/network mounts.**
+> - **Local NVMe SSD required**: keep at least `220 GiB` free on a local NVMe SSD for the ~85 GB EXL3+DFly6 checkpoint from `aktor-lab/Hy4.1-Flash-EXL3-4.0bpw`, the ~127 GB (118.02 GiB) of four unmodified upstream BF16 SSD-Engram shards from `tencent/Hy4.1-flash`, the exported core and the disk prefix cache. **Do NOT place `--dir` or Engram shards on HDD or NAS/network mounts.**
 
 ## Quick Start
 
@@ -38,7 +38,27 @@ On the target host, use Linux with CUDA Toolkit 13.0+, Git, Python 3, `uv` with 
 ./install.sh
 ```
 
-The installer checks the GPU, builds the staged engine, downloads [Candidate B](https://huggingface.co/aktor-lab/Hy4.1-Flash-EXL3-4.0bpw), exports the core and starts an OpenAI-compatible endpoint at `http://127.0.0.1:8000/v1`. Use `--dir` to select a local NVMe workspace or `--export-only` to stop before serving. It leaves drivers and CUDA untouched.
+The installer checks the GPU, builds the staged engine, downloads the 11 consolidated EXL3+DFly6 shards (~85 GB / 84.98 GB) from [Candidate B](https://huggingface.co/aktor-lab/Hy4.1-Flash-EXL3-4.0bpw) plus the four unmodified BF16 Engram shards (~127 GB / 118.02 GiB) directly from [tencent/Hy4.1-flash](https://huggingface.co/tencent/Hy4.1-flash) at pinned revision `e08355106a4203e212bc512c809912a28d2509ff`, verifies SHA-256 checksums, exports the core and starts an OpenAI-compatible endpoint at `http://127.0.0.1:8000/v1`. Use `--dir` to select a local NVMe workspace, `--export-only` to stop before serving, or `--skip-checksums` to skip hashing on repeat runs. It leaves drivers and CUDA untouched.
+
+### Weight download and upstream Engram sourcing
+
+We fetch the four BF16 Engram tables directly from Tencent rather than duplicating and re-hosting 127 GB of bit-identical upstream weights. That keeps `aktor-lab/Hy4.1-Flash-EXL3-4.0bpw` focused on our 84.98 GB EXL3 + Hessian DFly6 checkpoint and metadata. Both downloads target the same `--local-dir` with zero filename collision (`model-00001-of-00011.safetensors` through `model-00011-of-00011.safetensors` vs `model-00{001,040,072,102}-of-00132.safetensors`):
+
+```bash
+model="$PWD/.hy41-flash/weights/Hy4.1-Flash-EXL3-4.0bpw"
+hf download aktor-lab/Hy4.1-Flash-EXL3-4.0bpw --local-dir "$model"
+hf download tencent/Hy4.1-flash \
+  --revision e08355106a4203e212bc512c809912a28d2509ff \
+  --include model-00001-of-00132.safetensors \
+  --include model-00040-of-00132.safetensors \
+  --include model-00072-of-00132.safetensors \
+  --include model-00102-of-00132.safetensors \
+  --local-dir "$model"
+python3 scripts/check_checkpoint.py "$model" dfly6 \
+  --link-engram --verify-checksums --pin ENGINE_PIN.json
+```
+
+Hyperflare resolves whichever shard filenames `model.safetensors.index.json` lists. If an index maps Engram tensors directly to `model-00*-of-00132.safetensors`, zero symlinks are created; if an index references legacy `ngram_bf16_0X_model-00*-of-00132.safetensors` names, `check_checkpoint.py --link-engram` creates deterministic relative symlinks automatically before verifying `SHA256SUMS.txt` (when present) and all four pinned upstream Engram digests from [ENGINE_PIN.json](ENGINE_PIN.json).
 
 | Profile | Memory | Default Reserve | Launch |
 | --- | --- | --- | --- |

@@ -9,8 +9,10 @@ Requirements (run --check first before downloading ~212 GB):
   - Blackwell-only GPU (sm_120 / sm_121, CC >= 12.0, CUDA >= 13.0):
     RTX PRO 6000 Blackwell (96 GB) or DGX Spark GB10 (121 GiB UMA).
     Pre-Blackwell GPUs and 16-32 GB cards are unsupported.
-  - Local NVMe SSD with >= 220 GiB free. Do NOT place --dir, prefix cache,
-    or the 127 GB SSD-Engram shards on HDD, NAS, or network mounts.
+  - Local NVMe SSD with >= 220 GiB free (~85 GB EXL3+DFly6 from
+    aktor-lab/Hy4.1-Flash-EXL3-4.0bpw + ~127 GB 4 upstream Engram shards
+    from tencent/Hy4.1-flash, ~212 GB total). Do NOT place --dir, prefix
+    cache, or the 127 GB SSD-Engram shards on HDD, NAS, or network mounts.
 
 Options:
   --gpu pro6000|spark           Target profile (default: detect with nvidia-smi)
@@ -18,6 +20,7 @@ Options:
   --dry-run                     Print the plan only. No downloads or file changes
   --check                       Check hardware, tools and free disk only
   --export-only                 Stop after exporting the Helios core
+  --skip-checksums              Skip SHA-256 verification of checkpoint and Engram shards
   --drafter dfly6|fp8|bf16|off  DFly2.1 format (dfly6 by default)
   --kv-cache-limit MODE|N       Shared FP8 KV budget: auto|memory|context|concurrency|N
                                 (default: memory, fills available GPU memory)
@@ -48,13 +51,14 @@ work=$root/.hy41-flash
 gpu= device=0 drafter=dfly6 context=1048576 context_set=0 kv_cache_limit=
 concurrency= memory= prefix_cache_disk= prefix_cache_memory=
 host=127.0.0.1 port=8000
-dry=0 check=0 export_only=0 two_stage=0
+dry=0 check=0 export_only=0 two_stage=0 skip_checksums=0
 while (($#)); do
   case $1 in
     --help|-h) usage; exit 0 ;;
     --dry-run) dry=1 ;;
     --check) check=1 ;;
     --export-only) export_only=1 ;;
+    --skip-checksums) skip_checksums=1 ;;
     --two-stage-lm-head) two_stage=1 ;;
     --gpu|--device|--drafter|--context|--kv-cache-limit|--prefix-cache-disk|--prefix-cache-memory|--max-concurrency|--memory-limit|--host|--port|--dir)
       [[ -n ${2:-} && $2 != --* ]] || fail "Missing value for $1"
@@ -177,10 +181,19 @@ fi
 pins=$(python3 -c '
 import json, sys
 p = json.load(open(sys.argv[1]))
-r, e = p["recipes"], p["runtime"]
-print(r["repo"], r["staging_branch"], r["base_commit"], e["repo"], e["staging_commit"], p["quant"]["repo"])
+r, e, en = p["recipes"], p["runtime"], p["model"]["engram"]
+shards = sorted(s["filename"] for s in en["upstream_shards"])
+if len(shards) != 4:
+    raise SystemExit("Expected 4 upstream Engram shards in ENGINE_PIN.json")
+print(
+    r["repo"], r["staging_branch"], r["base_commit"],
+    e["repo"], e["staging_commit"], p["quant"]["repo"],
+    en["upstream_repo"], en["upstream_revision"], *shards,
+)
 ' "$root/ENGINE_PIN.json")
-read -r recipes_repo branch base runtime_repo revision model_repo < <(printf '%s\n' "$pins")
+read -r recipes_repo branch base runtime_repo revision model_repo engram_repo engram_revision \
+  engram_s0 engram_s1 engram_s2 engram_s3 < <(printf '%s\n' "$pins")
+engram_shards=("$engram_s0" "$engram_s1" "$engram_s2" "$engram_s3")
 recipes=$work/hyperflare-recipes
 runtime=$work/hyperflare-inference
 model=$work/weights/${model_repo##*/}
@@ -189,7 +202,16 @@ config=$work/cores/export-config.toml
 flare=$runtime/flare-cli/target/release/flare
 clone_recipes=(git clone --branch "$branch" "https://github.com/$recipes_repo.git" "$recipes")
 clone_runtime=(git clone "https://github.com/$runtime_repo.git" "$runtime")
-download=(hf download "$model_repo" --local-dir "$model")
+download_quant=(hf download "$model_repo" --local-dir "$model")
+download_engram=(hf download "$engram_repo" --revision "$engram_revision")
+for shard in "${engram_shards[@]}"; do
+  download_engram+=(--include "$shard")
+done
+download_engram+=(--local-dir "$model")
+check_cmd=(python3 "$root/scripts/check_checkpoint.py" "$model" "$drafter" --link-engram --pin "$root/ENGINE_PIN.json")
+if (( !skip_checksums )); then
+  check_cmd+=(--verify-checksums)
+fi
 # Resolve preparation dependencies from the pinned runtime. The recipe
 # project otherwise pulls Ignition from a moving upstream branch.
 sync_env=(uv sync --directory "$runtime" --python 3.12 --extra prepare)
@@ -231,8 +253,10 @@ if ((dry)); then
   if [[ $drafter == fp8 || $drafter == bf16 ]]; then
     printf '  Use local Candidate B checkpoint with %s DFly2.1 at %s\n' "$drafter" "$model"
   else
-    show "${download[@]}"
+    show "${download_quant[@]}"
+    show "${download_engram[@]}"
   fi
+  show "${check_cmd[@]}"
   show "${export_cmd[@]}"
   if ((!export_only)); then
     printf '  %q run <EXPORTED_CORE_DIR>' "$flare"
@@ -243,7 +267,7 @@ if ((dry)); then
 fi
 
 if [[ $drafter == fp8 || $drafter == bf16 ]]; then
-  python3 "$root/scripts/check_checkpoint.py" "$model" "$drafter"
+  "${check_cmd[@]}"
 fi
 mkdir -p "$work/weights" "$work/cores"
 if [[ $prefix_cache_disk != off ]]; then
@@ -264,8 +288,9 @@ printf 'Recipe HEAD %s, runtime HEAD %s\n' "$(git -C "$recipes" rev-parse HEAD)"
 "${install_recipes[@]}"
 "${build[@]}"
 if [[ $drafter == dfly6 || $drafter == off ]]; then
-  "${download[@]}"
-  python3 "$root/scripts/check_checkpoint.py" "$model" "$drafter"
+  "${download_quant[@]}"
+  "${download_engram[@]}"
+  "${check_cmd[@]}"
 fi
 # Keep the core cache and disk prefix cache on the selected local NVMe filesystem.
 python3 -c '
