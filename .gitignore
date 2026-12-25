@@ -1,0 +1,18 @@
+# Local state, downloaded weights, exported cores, and logs
+.hy41-flash/
+weights/
+cores/
+logs/
+*.safetensors
+*.bin
+*.pt
+*.pth
+
+# Tooling and caches
+node_modules/
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+.DS_Store
+*.tmp
