@@ -54,7 +54,7 @@ Hy4.1-Flash has 220B total parameters, with 11.3B active for text plus 0.43B for
 
 ## Candidate B fidelity
 
-The 4.0 bpw EXL3 MUL1 anchor plus four sparse overlays gives **4.1821 effective bpw**. KL measures divergence from the BF16 oracle. Lower is better. The banner's **-13.67%** is the relative reduction from the anchor on reused text with BF16 KV. Its **0.0097** is a separate, rounded Hyperflare result on fresh text with FP8 KV.
+The 4.0 bpw EXL3 MUL1 anchor plus four sparse overlays gives **4.1821 effective bpw**. KL measures divergence from the BF16 oracle. Lower is better.
 
 | Evaluation | Anchor KL | Candidate B KL | Change |
 | --- | ---: | ---: | ---: |

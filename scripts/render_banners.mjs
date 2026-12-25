@@ -9,15 +9,67 @@ import { glass, ribbons } from './glass.mjs'
 
 const assets = fileURLToPath(new URL('../assets/', import.meta.url))
 const data = JSON.parse(readFileSync(join(assets, 'banner_data.json'), 'utf8'))
-const check = process.argv[2] === '--check'
-if (process.argv.length > (check ? 3 : 2)) throw Error('Usage: node scripts/render_banners.mjs [--check]')
-const { social, hero } = data
-if (social.cards.length !== 4 || hero.tiles.length !== 3 || hero.pills.length !== 4)
-  throw Error('Expected four social cards, three metrics and four tags')
+const usage = 'Usage: node scripts/render_banners.mjs [--check] [--hero-mode devices|release-speeds]'
+let check = false
+let heroMode = 'devices'
+let sawHeroMode = false
+for (let i = 2; i < process.argv.length; i++) {
+  const arg = process.argv[i]
+  if (arg === '--check') {
+    if (check) throw Error(usage)
+    check = true
+  } else if (arg === '--hero-mode' || arg.startsWith('--hero-mode=')) {
+    if (sawHeroMode) throw Error(usage)
+    sawHeroMode = true
+    const value = arg === '--hero-mode' ? process.argv[++i] : arg.slice('--hero-mode='.length)
+    if (value !== 'devices' && value !== 'release-speeds') throw Error(usage)
+    heroMode = value
+  } else {
+    throw Error(usage)
+  }
+}
+
+const { social, hero, hero_release_speeds: heroReleaseSpeeds } = data
+if (!social || !hero || !heroReleaseSpeeds)
+  throw Error('Expected social, hero, and hero_release_speeds in banner_data.json')
+if (social.cards.length !== 4 || hero.tiles.length !== 3 || hero.pills.length < 4 || hero.pills.length > 5)
+  throw Error('Expected four social cards, three hero tiles and four or five hero pills')
+if (heroReleaseSpeeds.tiles.length !== 3 || heroReleaseSpeeds.pills.length < 4 || heroReleaseSpeeds.pills.length > 5)
+  throw Error('Expected three release-speeds tiles and four or five pills')
+
+function hasPending(value) {
+  if (typeof value === 'string') return value.includes('[PENDING')
+  if (Array.isArray(value)) return value.some(hasPending)
+  if (value && typeof value === 'object') return Object.values(value).some(hasPending)
+  return false
+}
+
+if (!check && heroMode === 'release-speeds' && hasPending(heroReleaseSpeeds)) {
+  throw Error(
+    'Refusing to render --hero-mode release-speeds while assets/banner_data.json hero_release_speeds contains [PENDING] placeholders. Populate final qualified receipts first, or render with --hero-mode devices.'
+  )
+}
 
 function html(value) {
   if (typeof value !== 'string' || !value.trim()) throw Error('Missing banner copy')
   return value.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')
+}
+
+function checkReleaseSpeedsCopy(item) {
+  if (!hasPending(item)) return item
+  const samples = [
+    { title: '274.6 tok/s', detail: 'DGX Spark 57.1 tok/s' },
+    { title: '1,127 tok/s', detail: 'DGX Spark 383 tok/s' },
+    { title: '5,069 tok/s', detail: 'DGX Spark 1,103 tok/s' }
+  ]
+  return {
+    ...item,
+    tiles: item.tiles.map((tile, idx) => ({
+      ...tile,
+      title: tile.title.includes('[PENDING') ? samples[idx].title : tile.title,
+      detail: tile.detail.includes('[PENDING') ? samples[idx].detail : tile.detail
+    }))
+  }
 }
 
 const fonts = [
@@ -30,23 +82,21 @@ const fonts = [
 
 const logo = `<svg width="26" height="26" viewBox="0 0 418 418">${ribbons.map((d,i)=>
   `<path fill="${['#A6E5FF','#24BBFF','#236BFF','#236BFF'][i]}" d="${d}"/>`).join('')}</svg>`
-const cards = social.cards.map(c =>
-  `<article><strong>${html(c.title)}</strong><span>${html(c.detail)}</span></article>`).join('')
-const metrics = hero.tiles.map(t =>
-  `<article><label>${html(t.eyebrow)}</label><strong>${html(t.title)}</strong>
-   <span>${html(t.meta)}</span><footer>${html(t.detail)}</footer></article>`).join('')
-function copy(mode) {
-  const item = data[mode]
+function renderCopy(kind, item) {
+  const body = kind === 'social'
+    ? `<aside>${html(item.eyebrow)}</aside>
+       <div class="grid">${item.cards.map(c =>
+         `<article><strong>${html(c.title)}</strong><span>${html(c.detail)}</span></article>`).join('')}</div>`
+    : `<div class="grid">${item.tiles.map(t =>
+         `<article><label>${html(t.eyebrow)}</label><strong>${html(t.title)}</strong>
+          <span>${html(t.meta)}</span><footer>${html(t.detail)}</footer></article>`).join('')}</div>
+       <nav>${item.pills.map(p => `<div>${html(p)}</div>`).join('')}</nav>`
   return `<header><div class="brand">${logo}${html(data.brand)}</div>
           <div class="credit">${html(data.attribution)}</div></header>
-    <main class="${mode}">
+    <main class="${kind}">
       <h1>${html(data.title)}</h1>
       <section><h2>${html(item.subtitle)}</h2><b>${html(item.pill)}</b></section>
-      ${mode === 'social' ? `
-        <aside>${html(social.eyebrow)}</aside>
-        <div class="grid">${cards}</div>` : `
-        <div class="grid">${metrics}</div>
-        <nav>${hero.pills.map(p=>`<div>${html(p)}</div>`).join('')}</nav>`}
+      ${body}
     </main>`
 }
 
@@ -113,8 +163,8 @@ b {font-size:15px; line-height:38px; border-radius:24px;
  border:1px solid #6cc4ff;box-shadow:0 3px 23px #0055e96b,inset 0 1px 2px #bdeaff77}
 aside {font-size:14px;letter-spacing:.95px; line-height:20px; margin:28px 0 12px;color:#a6ceff}
 aside:before {content:'';display:inline-block;width:8px;height:8px;margin-right:10px;background:#ff4d00; vertical-align:2px}
-.grid {display:grid;grid-template-columns:repeat(2,1fr); gap:14px}
-article {border-radius:18px;padding:22px;display:flex;flex-direction:column;justify-content:center;
+.grid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px}
+article {border-radius:18px;padding:22px;display:flex;flex-direction:column;justify-content:center;min-width:0;
  background:
   radial-gradient(ellipse 100% 30% at 32% -6%,#6ca8f991,transparent),
   linear-gradient(168deg,#152c51f7,#0b1932f9 52%,#091730ef) padding-box,
@@ -122,17 +172,26 @@ article {border-radius:18px;padding:22px;display:flex;flex-direction:column;just
 .social article {height:106px;gap:4px}
 strong {font-size:28px; letter-spacing:-.8px;line-height:1.15}
 span,footer {color:#bcd8ff; font-size:18px;font-weight:400}
-.hero .grid {grid-template-columns:repeat(3,1fr); margin:43px 0 30px}
-.hero article {height:166px; padding:0 17px}
+.hero .grid {grid-template-columns:repeat(3,minmax(0,1fr)); margin:43px 0 30px}
+.hero article {height:166px; padding:0 16px}
 label {font-size:12px;letter-spacing:.55px; color:#89c9ff; margin-bottom:11px}
-.hero strong {font-size:32px;letter-spacing:-1.3px}
-.hero span {font-size:16px; margin-top:3px}
-footer {margin-top:14px;border-top:1px solid #7dacde60;padding-top:10px;font-size:16px;font-weight:500;color:#e3efff}
-nav {gap:12px;font-size:16px;color:#e1eeff}
-nav>div {line-height:40px;height:42px}
+.hero strong {font-size:27px;letter-spacing:-.9px}
+.hero span {font-size:14.5px; margin-top:4px; letter-spacing:-.15px}
+footer {margin-top:14px;border-top:1px solid #7dacde60;padding-top:10px;font-size:15px;font-weight:500;color:#e3efff}
+nav {gap:10px;font-size:15px;color:#e1eeff}
+nav>div {line-height:40px;height:42px;padding:0 15px}
 `
 
-const pages = { social:copy('social'), hero:copy('hero') }
+const pages = check
+  ? {
+      social: renderCopy('social', social),
+      hero_devices: renderCopy('hero', hero),
+      hero_release_speeds: renderCopy('hero', checkReleaseSpeedsCopy(heroReleaseSpeeds))
+    }
+  : {
+      social: renderCopy('social', social),
+      hero: renderCopy('hero', heroMode === 'release-speeds' ? heroReleaseSpeeds : hero)
+    }
 const page = `<!doctype html><meta charset="UTF-8">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; font-src data:; img-src data:">
   <style>${stylesheet}</style>
@@ -161,10 +220,16 @@ async function layout(contents) {
   await Promise.all(['400 16px Space','500 18px Space','700 100px Space','700 15px Jet']
     .map(async spec => { if (!(await document.fonts.load(spec)).length) throw Error(spec) }))
   await document.fonts.ready
-  for (const el of document.querySelectorAll('main,header,article,section,h1,h2,b,aside,nav,label,strong,span,footer')) {
+  for (const el of document.querySelectorAll('main,header,article,section,h1,h2,b,aside,nav,nav>div,label,strong,span,footer')) {
     const rect = el.getBoundingClientRect()
     if (rect.bottom > 565 || rect.right > (el.closest('main') ? 785 : 1225) ||
         el.scrollWidth > el.clientWidth + 1) throw Error('Overflow: '+el.textContent.trim())
+    const art = el.tagName !== 'ARTICLE' && el.closest('article')
+    if (art) {
+      const box = art.getBoundingClientRect()
+      if (rect.right > box.right - 12 || rect.bottom > box.bottom - 8)
+        throw Error('Tile overflow: '+el.textContent.trim())
+    }
   }
 }
 
@@ -246,7 +311,9 @@ async function render(sandbox=true) {
       images.push([file,png],['candidates/option_b_astra_max_'+suffix+'.png',png])
     }
     for (const [name,png] of images) writeFileSync(join(assets,name),png)
-    console.log(check ? 'Validated both layouts and local fonts' : 'Rendered social preview and hero at 1280x640')
+    console.log(check
+      ? 'Validated social, hero (devices), and hero (release-speeds) layouts and local fonts'
+      : `Rendered social preview and ${heroMode} hero at 1280x640`)
   } finally {
     clearTimeout(timer)
     socket?.close()

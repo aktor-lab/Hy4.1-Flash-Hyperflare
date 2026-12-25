@@ -21,38 +21,70 @@
       },
       {
         "title": "EXL3 4.18 bpw",
-        "detail": "Calibrated · Verified KL"
+        "detail": "1M Context · Vision + Tools"
       }
     ]
   },
   "hero": {
-    "subtitle": "4.18 bpw EXL3 · Verified Fidelity",
+    "subtitle": "220B MoE · 1M Context",
     "pill": "Hyperflare · Blackwell",
     "tiles": [
       {
-        "eyebrow": "CANDIDATE B FIDELITY",
-        "title": "-13.67% KL",
-        "meta": "vs Base",
-        "detail": "0.0097 FP8 KV"
+        "eyebrow": "BLACKWELL · SM_120",
+        "title": "RTX PRO 6000",
+        "meta": "96 GB GDDR7",
+        "detail": "1M Context · TP1"
       },
       {
-        "eyebrow": "RESIDENT FOOTPRINT",
-        "title": "78.97 GiB",
-        "meta": "Full Stack VRAM",
-        "detail": "1M Context"
+        "eyebrow": "ARM64 · SM_121",
+        "title": "DGX Spark",
+        "meta": "121 GiB GB10",
+        "detail": "Arm64 · Single-Copy TP1"
       },
       {
-        "eyebrow": "NVME STREAMING",
+        "eyebrow": "NVME SSD-ENGRAM",
         "title": "0 B VRAM",
-        "meta": "127 GB Disk",
-        "detail": "4x BF16 SSD-Engram"
+        "meta": "127 GB on Disk",
+        "detail": "4x BF16 Tables"
+      }
+    ],
+    "pills": [
+      "4-BIT EXL3",
+      "DFLY 2.1",
+      "VISION",
+      "TOOLS"
+    ]
+  },
+  "hero_release_speeds": {
+    "status": "[PENDING FINAL QUALIFICATION RECEIPTS]",
+    "subtitle": "2-GPU Verified",
+    "pill": "4-Bit EXL3 · DFly2.1",
+    "tiles": [
+      {
+        "eyebrow": "DECODE + DFLY2.1",
+        "title": "[PENDING] tok/s",
+        "meta": "5-domain mean, PRO 6000",
+        "detail": "DGX Spark [PENDING] tok/s"
+      },
+      {
+        "eyebrow": "CONCURRENCY",
+        "title": "[PENDING] tok/s",
+        "meta": "Batched, PRO 6000",
+        "detail": "DGX Spark [PENDING] tok/s"
+      },
+      {
+        "eyebrow": "PREFILL",
+        "title": "[PENDING] tok/s",
+        "meta": "Uncached, PRO 6000",
+        "detail": "DGX Spark [PENDING] tok/s"
       }
     ],
     "pills": [
       "PRO 6000",
       "DGX SPARK",
       "DFLY 2.1",
-      "VISION"
+      "VISION",
+      "TOOLS"
     ]
   }
 }

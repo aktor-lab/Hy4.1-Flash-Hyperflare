@@ -1,8 +1,6 @@
 # Offline banner artwork
 
-**Option B · Astra Max** by Lasse (@lasse_ai) and Niklas Lenz (@niklaslenz_ai)
-
-Option A (Nano Banana) candidates are pending until upstream capacity returns for `gemini-nano-banana-3` (HTTP 503). Option B (Astra Max) remains pre-populated as the default pair.
+**Option B · Astra Max** (final selected banner pair) by Lasse (@lasse_ai) and Niklas Lenz (@niklaslenz_ai)
 
 - [Social preview](social-preview.png) · [Option B candidate](candidates/option_b_astra_max_social_preview.png)
 - [README hero](preview-banner.png) · [Option B candidate](candidates/option_b_astra_max_hero_banner.png)
@@ -16,16 +14,16 @@ CUDA_VISIBLE_DEVICES="" node scripts/render_banners.mjs --check
 CUDA_VISIBLE_DEVICES="" node scripts/render_banners.mjs
 ```
 
-`--check` validates both layouts and the embedded fonts in a temporary browser profile without replacing any PNGs. Rendering writes four 1280x640 PNGs, replacing both default images and both Option B candidates. Keep backups of other candidates in `assets/candidates/`.
+`--check` validates all three layouts (`social`, default `devices` hero and parameterized `release-speeds` hero) and the embedded fonts in a temporary browser profile without replacing any PNGs. The default render (`--hero-mode devices`) writes four 1280x640 PNGs, updating both default images and both Option B files under `assets/candidates/`.
 
-Edit [banner_data.json](banner_data.json) to change copy. A qualified speed tile can replace a hero metric by editing its `eyebrow`, `title`, `meta` and `detail` together. Check the underlying receipt, then run both commands and inspect the output at full size. The current KL tile combines a reused-split relative improvement and a separate fresh FP8 result, explained in [BENCHMARKS.md](../BENCHMARKS.md).
+## Release-speeds hero mode
 
-[glass.mjs](../scripts/glass.mjs) defines the Hy mark with circular arcs, extrudes the ribbons and traces the bevels, internal reflections and transmitted light on the CPU. The page adds rim bloom, a blurred floor reflection and deterministic grain. Space Grotesk and JetBrains Mono are vendored with their [Space Grotesk OFL](fonts/SpaceGrotesk-OFL.txt) and [JetBrains Mono OFL](fonts/JetBrainsMono-OFL.txt) notices.
-
-## Switch the default pair
-
-From the repository root set `pick=option_b_astra_max` or substitute the matching Option A prefix once that pair is present. Both files must use the suffixes below.
+Once final qualified receipts replace the `[PENDING]` placeholders in `hero_release_speeds` inside [banner_data.json](banner_data.json) and match [BENCHMARKS.md](../BENCHMARKS.md) and [ENGINE_PIN.json](../ENGINE_PIN.json), render the release-speeds hero banner with:
 
 ```bash
-pick=option_b_astra_max; cp "assets/candidates/${pick}_social_preview.png" assets/social-preview.png && cp "assets/candidates/${pick}_hero_banner.png" assets/preview-banner.png
+CUDA_VISIBLE_DEVICES="" node scripts/render_banners.mjs --hero-mode release-speeds
 ```
+
+While any `[PENDING]` placeholder remains in `hero_release_speeds`, `--hero-mode release-speeds` fails closed and refuses to write PNGs.
+
+Edit [banner_data.json](banner_data.json) to update copy, run `--check`, render and inspect both 1280x640 PNGs at full size. [glass.mjs](../scripts/glass.mjs) defines the Hy mark with circular arcs, extrudes the ribbons and traces the bevels, internal reflections and transmitted light on the CPU. The page adds rim bloom, a blurred floor reflection and deterministic grain. Space Grotesk and JetBrains Mono are vendored with their [Space Grotesk OFL](fonts/SpaceGrotesk-OFL.txt) and [JetBrains Mono OFL](fonts/JetBrainsMono-OFL.txt) notices.

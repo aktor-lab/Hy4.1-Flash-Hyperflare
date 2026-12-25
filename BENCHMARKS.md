@@ -37,7 +37,7 @@ We froze Candidate B before scoring `fresh_confirm_72`. The 72 prompts cover nin
 | Hyperflare FP8 | No paired anchor | 0.009726 | N/A | 96.93% |
 | Hyperflare BF16 | No paired anchor | 0.009442 | N/A | 96.95% |
 
-Hyperflare BF16 KV is **0.000052 KL** above ExLlamaV3 Q8 KV. The hero rounds the Hyperflare FP8 KV score to **0.0097**. The reused BF16 improvement and this fresh result come from different splits.
+Hyperflare BF16 KV is **0.000052 KL** above ExLlamaV3 Q8 KV. The reused BF16 improvement and this fresh result come from different splits.
 
 ## Memory and context
 

@@ -95,19 +95,65 @@ def verify_manifest():
     require({v["match"] for v in data["variants"]} == {"RTX PRO 6000", "GB10"}, "missing profile")
 
 
+def collect_strings(value):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, list):
+        for item in value:
+            yield from collect_strings(item)
+    elif isinstance(value, dict):
+        for item in value.values():
+            yield from collect_strings(item)
+
+
 def verify_copy():
     d = read_json("assets/banner_data.json")
-    fields(d, "brand", "attribution", "title", "social", "hero")
+    pin = read_json("ENGINE_PIN.json")
+    fields(d, "brand", "attribution", "title", "social", "hero", "hero_release_speeds")
     require(d["brand"] == "TENCENT HUNYUAN · HYPERFLARE EXL3", "wrong brand")
-    require(d["attribution"] == " · ".join(read_json("ENGINE_PIN.json")["authors"]), "wrong credit")
-    for section in ("social", "hero"):
+    require(d["attribution"] == " · ".join(pin["authors"]), "wrong credit")
+    for section in ("social", "hero", "hero_release_speeds"):
         fields(d[section], "subtitle", "pill")
     fields(d["social"], "eyebrow", "cards")
     fields(d["hero"], "tiles", "pills")
+    fields(d["hero_release_speeds"], "status", "tiles", "pills")
+    require(len(d["social"]["cards"]) == 4, "expected 4 social cards")
     for item in d["social"]["cards"]:
         fields(item, "title", "detail")
-    for item in d["hero"]["tiles"]:
-        fields(item, "title", "eyebrow", "meta", "detail")
+    for section in ("hero", "hero_release_speeds"):
+        require(len(d[section]["tiles"]) == 3, f"expected 3 tiles in {section}")
+        for item in d[section]["tiles"]:
+            fields(item, "title", "eyebrow", "meta", "detail")
+    for section in ("social", "hero"):
+        for text in collect_strings(d[section]):
+            require(not re.search(r"\bKL\b|FP8 KV", text, re.IGNORECASE),
+                    f"forbidden KL jargon in {section}: {text!r}")
+    rel = d["hero_release_speeds"]
+    require([t["eyebrow"] for t in rel["tiles"]] == ["DECODE + DFLY2.1", "CONCURRENCY", "PREFILL"],
+            "unexpected hero_release_speeds tile eyebrows")
+    require(rel["pills"] == ["PRO 6000", "DGX SPARK", "DFLY 2.1", "VISION", "TOOLS"],
+            "unexpected hero_release_speeds pills")
+    if pin["release_status"] == "STAGING":
+        require(rel["status"] == PENDING, "hero_release_speeds status must stay pending in STAGING")
+        for tile in rel["tiles"]:
+            require("[PENDING]" in tile["title"] and "[PENDING]" in tile["detail"],
+                    f"hero_release_speeds tile must keep [PENDING] in STAGING: {tile}")
+        for text in collect_strings(rel):
+            require(not re.search(r"\d+(?:[.,]\d+)?\s*tok/s", text, re.IGNORECASE),
+                    f"fabricated tok/s in hero_release_speeds: {text!r}")
+
+
+def verify_release_speeds_guard():
+    pin = read_json("ENGINE_PIN.json")
+    if pin["release_status"] != "STAGING":
+        return
+    result = subprocess.run(
+        ["node", "scripts/render_banners.mjs", "--hero-mode", "release-speeds"],
+        capture_output=True, text=True, timeout=30,
+    )
+    require(result.returncode != 0, "release-speeds mode must fail closed while [PENDING] remains")
+    require("[PENDING]" in (result.stdout + result.stderr),
+            "release-speeds guard error must explain [PENDING] placeholders")
 
 
 def verify_profile(path):
@@ -231,6 +277,7 @@ def main():
         check(f"PNG {path}", lambda: verify_png(path))
     check("Chromium layout", lambda: subprocess.run(["node", "scripts/render_banners.mjs", "--check"],
                                                    check=True, timeout=90))
+    check("release-speeds fail-closed guard", verify_release_speeds_guard)
     print(f"{passed} passed, {failed} failed")
     sys.exit(int(bool(failed)))
 
