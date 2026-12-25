@@ -50,8 +50,8 @@ Hyperflare BF16 KV is **0.000052 KL** above ExLlamaV3 Q8 KV. The reused BF16 imp
 | Engram on NVMe | 118.02 GiB (~127 GB) | Four BF16 shards, 0 B GPU VRAM |
 | RTX PRO 6000 FP8 MLA KV | ~9.2-9.5 GiB | 1,141,120 tokens allocated in the measured pool |
 
-- **RTX PRO 6000 Blackwell** (`sm_120a`, 96 GiB) fits the full stack, native 1,048,576-token context, prefix cache and shared KV pool. The measured pool allocation exceeds the per-sequence ceiling. The launcher's default shared token target is 1,048,576.
-- **DGX Spark GB10** (`sm_121a`, Arm64, TP1, 121 GiB UMA) uses single-copy residency when `cudaDevAttrIntegrated != 0`. The model supports up to 1M context with FP8 MLA KV. Leave room for OS memory and file-backed Engram pages. A tighter `--memory-limit` can reduce available context.
+- **RTX PRO 6000 Blackwell** (`sm_120a`, 96 GiB) fits the full stack, native 1,048,576-token context, disk prefix cache and shared KV pool. The measured pool allocation exceeds the per-sequence ceiling. The launcher defaults to `--kv-cache-limit memory` to fill available GPU memory for the shared FP8 KV pool.
+- **DGX Spark GB10** (`sm_121a`, Arm64, TP1, 121 GiB UMA) uses single-copy residency when `cudaDevAttrIntegrated != 0`. The model supports up to 1M context with FP8 MLA KV. The launcher defaults to `--memory-limit -16G` (recommended `10-16 GiB` reserve) to leave room for OS memory and file-backed Engram pages and prevent host swap thrash. A tighter `--memory-limit` can reduce available context.
 
 ## Live Hyperflare qualification
 

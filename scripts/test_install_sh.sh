@@ -34,7 +34,10 @@ for script in install.sh recipes/start-*.sh; do
   test_case "$script executable" test -x "$script"
 done
 capture ./install.sh --help
-test_case help ok '--memory-limit'
+for needle in '--memory-limit' '--kv-cache-limit' '--prefix-cache-disk' \
+    '--prefix-cache-memory' 'CC >= 12.0' 'local NVMe' 'HDD' 'NAS'; do
+  test_case "help $needle" ok "$needle"
+done
 
 pro='NVIDIA RTX PRO 6000 Blackwell Workstation Edition,97887,12.0'
 spark='NVIDIA GB10,124610,12.1'
@@ -96,10 +99,15 @@ for tool in git uv cargo hf nvcc df nvidia-smi uname; do ln -s fake "$tmp/bin/$t
 
 mock "$pro" x86_64 220 --check
 test_case 'check minimum disk' ok 'Preflight passed'
+for needle in 'CC >= 12.0' 'local NVMe' 'HDD' 'NAS' 'Prefix cache disk:' 'Memory limit: auto'; do
+  test_case "check pro6000 $needle" ok "$needle"
+done
 mock "$spark" aarch64 250 --check
 test_case 'check Spark' ok 'Preflight passed'
+test_case 'check Spark default reserve' ok 'Memory limit: -16G'
 mock "$pro" x86_64 219 --check
 test_case 'low disk' rejected '220 GiB'
+test_case 'low disk NVMe warning' rejected 'local NVMe'
 mock 'RTX 4090,24564,8.9' x86_64 300 --check
 test_case 'pre-Blackwell' rejected 'CC >= 12.0'
 test_case 'pre-Blackwell footprint' rejected '78.97 GiB'
@@ -121,21 +129,32 @@ for gpu in pro6000 spark; do
       'hf download aktor-lab/Hy4.1-Flash-EXL3-4.0bpw' '--gpus 0' '--engram-storage disk' \
       '--kv-cache-dtype fp8' '--speculative-method dfly21' '--mtp-draft-tokens 3' \
       'HY_V4_ARGUMENT_TAGS wire-11' 'SigLIP2 enabled' 'flare run <EXPORTED_CORE_DIR>' \
-      '--embedding-table-storage disk' '--kv-cache-limit 1048576' '--context 1048576'; do
+      '--embedding-table-storage disk' '--kv-cache-limit memory' '--prefix-cache-disk' \
+      'Prefix cache disk:' 'Memory limit:' 'CC >= 12.0' 'local NVMe' 'HDD' 'NAS'; do
     test_case "$gpu $needle" ok "$needle"
   done
   test_case "$gpu vision" absent '--no-vision'
   test_case "$gpu adaptive" absent '--no-mtp-adaptive-verification'
   test_case "$gpu no filesystem changes" test ! -e "$tmp/not created"
+  if [[ $gpu == spark ]]; then
+    test_case 'spark default memory reserve' ok '--memory-limit -16G'
+  else
+    test_case 'pro6000 no forced memory limit' absent '--memory-limit'
+  fi
 done
 mock "$pro" x86_64 0 --dry-run
 test_case 'detect PRO 6000' ok '| pro6000 |'
+test_case 'detect PRO 6000 no forced memory limit' absent '--memory-limit'
 mock "$spark" aarch64 0 --dry-run
 test_case 'detect Spark' ok '| spark |'
+test_case 'detect Spark default reserve' ok '--memory-limit -16G'
 mock 'RTX 4090,24564,8.9' x86_64 300 --dry-run
 test_case 'reject 4090 in dry-run' rejected '78.97 GiB'
 mock 'RTX 5090,32607,12.0' x86_64 300 --dry-run --gpu pro6000
 test_case 'explicit profile cannot bypass mocked VRAM' rejected '78.97 GiB'
+capture recipes/start-dgx-spark-tp1.sh --dry-run --memory-limit -12G
+test_case 'Spark reserve override -12G' ok '--memory-limit -12G'
+test_case 'Spark reserve override replaces default' absent '--memory-limit -16G'
 capture recipes/start-dgx-spark-tp1.sh --dry-run --drafter off --memory-limit 96G --context 262144
 test_case 'Spark wrapper' ok '| spark |'
 test_case 'no drafter' ok '--no-mtp'
@@ -143,12 +162,25 @@ test_case 'no draft flags' absent '--mtp-draft-tokens'
 test_case 'budget override' ok '--memory-limit 96G'
 test_case 'context override' ok '--kv-cache-limit 262144'
 capture recipes/start-rtx-pro-6000.sh --dry-run --device 2 --host localhost --port 8888 \
-  --max-concurrency 4 --two-stage-lm-head --memory-limit -16G
+  --max-concurrency 4 --two-stage-lm-head --memory-limit -16G --kv-cache-limit 524288 \
+  --prefix-cache-memory 16G
 test_case 'RTX wrapper' ok '| pro6000 |'
 test_case 'two-stage' ok '--two-stage-lm-head'
 test_case 'device and binding' ok '--gpus 2 --host localhost --port 8888'
 test_case 'concurrency' ok '--max-concurrency 4'
 test_case 'reserve' ok '--memory-limit -16G'
+test_case 'explicit kv-cache-limit integer' ok '--kv-cache-limit 524288'
+test_case 'prefix cache memory tier' ok '--prefix-cache-memory 16G'
+capture ./install.sh --gpu pro6000 --dry-run --kv-cache-limit auto --prefix-cache-disk off
+test_case 'explicit kv-cache-limit mode' ok '--kv-cache-limit auto'
+test_case 'prefix cache disk off summary' ok 'Prefix cache disk: off'
+test_case 'prefix cache disk off omits flag' absent '--prefix-cache-disk'
+capture ./install.sh --gpu pro6000 --dry-run --kv-cache-limit bogus
+test_case 'invalid kv-cache-limit rejected' rejected 'Invalid --kv-cache-limit'
+capture ./install.sh --gpu pro6000 --dry-run --kv-cache-limit 0
+test_case 'zero kv-cache-limit rejected' rejected 'Invalid --kv-cache-limit'
+capture ./install.sh --gpu pro6000 --dry-run --prefix-cache-memory -16G
+test_case 'negative prefix-cache-memory rejected' rejected 'Invalid --prefix-cache-memory'
 for fmt in fp8 bf16; do
   capture ./install.sh --dry-run --gpu pro6000 --drafter "$fmt"
   test_case "$fmt checkpoint" ok "/weights/$fmt"
@@ -189,7 +221,24 @@ work="$tmp/work space"
 capture ./install.sh --dir "$work"
 test_case 'simulated full export and serve' ok "served run $tmp/core"
 test_case 'selected device and storage' ok '--gpus 0 --engram-storage disk'
+test_case 'simulated serves kv-cache-limit memory' ok '--kv-cache-limit memory'
+test_case 'simulated serves prefix-cache-disk' ok "--prefix-cache-disk $work/prefix_cache"
+test_case 'simulated creates prefix_cache dir' test -d "$work/prefix_cache"
+test_case 'simulated writes core_cache and prefix_cache to export-config.toml' python3 -c '
+import sys, tomllib
+cfg = tomllib.load(open(sys.argv[1], "rb"))
+assert cfg["paths"]["core_cache"] == sys.argv[2], cfg
+assert cfg["paths"]["prefix_cache"] == sys.argv[3], cfg
+' "$work/cores/export-config.toml" "$work/cores" "$work/prefix_cache"
 test_case 'model file never passed to flare' absent "served run $work/weights"
+capture ./install.sh --dir "$work" --prefix-cache-disk off
+test_case 'simulated prefix-cache-disk off omits serve flag' absent '--prefix-cache-disk'
+test_case 'simulated prefix-cache-disk off omits TOML key' python3 -c '
+import sys, tomllib
+cfg = tomllib.load(open(sys.argv[1], "rb"))
+assert cfg["paths"]["core_cache"] == sys.argv[2], cfg
+assert "prefix_cache" not in cfg["paths"], cfg
+' "$work/cores/export-config.toml" "$work/cores"
 capture ./install.sh --dir "$work" --export-only --drafter off
 test_case 'simulated export only' ok 'Export complete'
 test_case 'no serving after export only' absent 'served run'

@@ -53,7 +53,7 @@ def read_json(path):
 def verify_pins():
     p = read_json("ENGINE_PIN.json")
     fields(p, "schema", "release_status", "target_repo", "authors", "model", "recipes",
-           "runtime", "quant", "fidelity", "memory", "live_speed")
+           "runtime", "quant", "fidelity", "memory", "optional_offload_32gb", "live_speed")
     require(p["release_status"] == "STAGING", "review status at the release cut")
     for section, key, value in (
         ("model", "base_repo", "tencent/Hy4.1-flash"),
@@ -72,6 +72,22 @@ def verify_pins():
         ("memory", "engram_vram_bytes", 0),
     ):
         require(p[section][key] == value, f"unexpected {section}.{key}")
+    pro_mem = p["memory"]["pro6000"]
+    require(pro_mem.get("kv_cache_limit") == "memory"
+            and pro_mem.get("prefix_cache_disk") is True
+            and pro_mem.get("shared_kv") is True,
+            "unexpected memory.pro6000 defaults")
+    spark_mem = p["memory"]["spark"]
+    require(spark_mem.get("kv_cache_limit") == "memory"
+            and spark_mem.get("prefix_cache_disk") is True
+            and spark_mem.get("shared_kv") is True
+            and spark_mem.get("default_memory_limit") == "-16G"
+            and spark_mem.get("recommended_reserve_gib") == "10-16",
+            "unexpected memory.spark defaults")
+    offload = p["optional_offload_32gb"]
+    fields(offload, "supported", "status", "description")
+    require(offload["supported"] is False, "optional_offload_32gb must remain unsupported")
+    require("NOT CURRENTLY SUPPORTED" in offload["status"], "offload status must mark unsupported")
     require(len(p["quant"]["overlays"]) == 4, "incomplete Candidate B overlays")
     fields(p["fidelity"], "heldout_240", "vision_200", "fresh_confirm_72")
     fresh = p["fidelity"]["fresh_confirm_72"]
@@ -159,14 +175,22 @@ def verify_release_speeds_guard():
 def verify_profile(path):
     profile = read_json(path)
     fields(profile, "profile", "device", "arch", "sm", "tp", "model", "context", "kv_cache_dtype",
+           "kv_cache_limit", "shared_kv", "prefix_cache", "prefix_cache_flag",
            "embedding_table_storage", "vision", "tool_parser", "wire_id", "drafter", "adaptive",
            "policy", "export_args", "run_args")
     require(profile["context"] == 1048576 and profile["kv_cache_dtype"] == "fp8", "KV settings")
+    require(profile["kv_cache_limit"] == "memory" and profile["shared_kv"] is True, "shared KV defaults")
+    require(profile["prefix_cache"] == "disk" and profile["prefix_cache_flag"] == "--prefix-cache-disk",
+            "prefix cache defaults")
     require(profile["tp"] == 1 and profile["embedding_table_storage"] == "disk", "TP1 disk storage")
     require(profile["vision"] == "SigLIP2" and profile["tool_parser"] == "HY_V4_ARGUMENT_TAGS"
             and profile["wire_id"] == 11, "vision or tools")
     require(profile["adaptive"] is True and profile["drafter"] == "dfly6"
             and profile["policy"] == "confidence_head_with_lc", "adaptive DFly2.1")
+    if profile["profile"] == "spark":
+        require(profile.get("memory_limit") == "-16G"
+                and profile.get("recommended_reserve_gib") == "10-16",
+                "Spark unified memory reserve metadata")
     plan = subprocess.check_output(["./install.sh", "--dry-run", "--gpu", profile["profile"]],
                                    text=True)
     require(profile["model"] in plan, "model mismatch")
@@ -177,13 +201,21 @@ def verify_profile(path):
         for flag, value in zip(profile[key][::2], profile[key][1::2]):
             require(args.count(flag) == 1 and args[args.index(flag) + 1] == value,
                     f"{flag} differs from installer")
+        if command == "flare run":
+            pflag = profile["prefix_cache_flag"]
+            require(args.count(pflag) == 1 and args[args.index(pflag) + 1].endswith("/prefix_cache"),
+                    f"{pflag} missing from installer dry-run")
+            if profile["profile"] == "pro6000":
+                require("--memory-limit" not in args, "pro6000 must not force --memory-limit")
 
 
 def verify_toml():
     with open("recipes/flare-config.example.toml", "rb") as f:
         config = tomllib.load(f)
     require(config["defaults"]["embedding_table_storage"] == "disk", "Engram storage")
-    require(config["memory"]["kv_cache_limit"] == "1048576", "shared KV budget")
+    require(config["memory"]["kv_cache_limit"] == "memory", "shared KV budget")
+    require(config.get("paths", {}).get("prefix_cache") == "./.hy41-flash/prefix_cache",
+            "local NVMe disk prefix cache path")
 
 
 def verify_text(text):

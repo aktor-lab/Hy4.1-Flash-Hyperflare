@@ -208,7 +208,9 @@
         9.2,
         9.5
       ],
+      "kv_cache_limit": "memory",
       "prefix_cache": true,
+      "prefix_cache_disk": true,
       "shared_kv": true
     },
     "spark": {
@@ -216,8 +218,18 @@
       "sm": "sm_121a",
       "arch": "aarch64",
       "single_copy_uma": true,
-      "tp": 1
+      "tp": 1,
+      "kv_cache_limit": "memory",
+      "prefix_cache_disk": true,
+      "shared_kv": true,
+      "default_memory_limit": "-16G",
+      "recommended_reserve_gib": "10-16"
     }
+  },
+  "optional_offload_32gb": {
+    "supported": false,
+    "status": "[PENDING VERIFIED 32 GB OFFLOAD RECEIPTS - NOT CURRENTLY SUPPORTED]",
+    "description": "Reserved optional slot for 32 GB VRAM + host RAM expert offload only if verified 32 GB cap qualification receipts pass."
   },
   "live_speed": {
     "pro6000": {

@@ -5,31 +5,48 @@ set -euo pipefail
 usage() {
   printf '%s\n' 'Usage: ./install.sh [options]
 
+Requirements (run --check first before downloading ~212 GB):
+  - Blackwell-only GPU (sm_120 / sm_121, CC >= 12.0, CUDA >= 13.0):
+    RTX PRO 6000 Blackwell (96 GB) or DGX Spark GB10 (121 GiB UMA).
+    Pre-Blackwell GPUs and 16-32 GB cards are unsupported.
+  - Local NVMe SSD with >= 220 GiB free. Do NOT place --dir, prefix cache,
+    or the 127 GB SSD-Engram shards on HDD, NAS, or network mounts.
+
+Options:
   --gpu pro6000|spark           Target profile (default: detect with nvidia-smi)
   --device IDX                  GPU index for detection, export and serving (0)
   --dry-run                     Print the plan only. No downloads or file changes
   --check                       Check hardware, tools and free disk only
   --export-only                 Stop after exporting the Helios core
   --drafter dfly6|fp8|bf16|off  DFly2.1 format (dfly6 by default)
-  --context N                   Shared KV token target (default and cap: 1048576)
+  --kv-cache-limit MODE|N       Shared FP8 KV budget: auto|memory|context|concurrency|N
+                                (default: memory, fills available GPU memory)
+  --context N                   Explicit shared KV token override (1 to 1048576;
+                                maps to --kv-cache-limit N if unset)
+  --prefix-cache-disk DIR|off   Local NVMe disk prefix cache dir (default: DIR/prefix_cache)
+  --prefix-cache-memory SIZE    Optional host-RAM warm prefix cache tier (e.g. 16G)
   --max-concurrency N           Override engine capacity
   --two-stage-lm-head           Enable TP1 two-stage speculative LM head
   --memory-limit SIZE           Serving budget or reserve, e.g. 96G or -16G
+                                (default on DGX Spark: -16G; pro6000: no cap)
   --host HOST                   Bind address (127.0.0.1)
   --port PORT                   Bind port (8000)
-  --dir PATH                    Workspace (default: .hy41-flash in this repo)
+  --dir PATH                    Local NVMe workspace (default: .hy41-flash in this repo)
   --help                        Show this help
 
 Candidate B includes DFly6. For fp8 or bf16, supply a matching consolidated
 checkpoint at DIR/weights/fp8 or DIR/weights/bf16. See docs/MANUAL_INSTALL.md.
-Both profiles use disk Engram, FP8 KV, SigLIP2 and HY_V4_ARGUMENT_TAGS (wire-11).'
+Defaults ON: SigLIP2 vision, adaptive depth-3 DFly2.1, large shared FP8 KV
+(--kv-cache-limit memory), local NVMe disk prefix cache, 0 B VRAM SSD-Engram,
+and HY_V4_ARGUMENT_TAGS (wire-11).'
 }
 
 fail() { printf 'Error: %s\n' "$*" >&2; exit 1; }
 show() { printf '  %q' "$1"; shift; printf ' %q' "$@"; printf '\n'; }
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 work=$root/.hy41-flash
-gpu= device=0 drafter=dfly6 context=1048576 concurrency= memory=
+gpu= device=0 drafter=dfly6 context=1048576 context_set=0 kv_cache_limit=
+concurrency= memory= prefix_cache_disk= prefix_cache_memory=
 host=127.0.0.1 port=8000
 dry=0 check=0 export_only=0 two_stage=0
 while (($#)); do
@@ -39,13 +56,16 @@ while (($#)); do
     --check) check=1 ;;
     --export-only) export_only=1 ;;
     --two-stage-lm-head) two_stage=1 ;;
-    --gpu|--device|--drafter|--context|--max-concurrency|--memory-limit|--host|--port|--dir)
+    --gpu|--device|--drafter|--context|--kv-cache-limit|--prefix-cache-disk|--prefix-cache-memory|--max-concurrency|--memory-limit|--host|--port|--dir)
       [[ -n ${2:-} && $2 != --* ]] || fail "Missing value for $1"
       case $1 in
         --gpu) gpu=$2 ;;
         --device) device=$2 ;;
         --drafter) drafter=$2 ;;
-        --context) context=$2 ;;
+        --context) context=$2; context_set=1 ;;
+        --kv-cache-limit) kv_cache_limit=$2 ;;
+        --prefix-cache-disk) prefix_cache_disk=$2 ;;
+        --prefix-cache-memory) prefix_cache_memory=$2 ;;
         --max-concurrency) concurrency=$2 ;;
         --memory-limit) memory=$2 ;;
         --host) host=$2 ;;
@@ -57,6 +77,13 @@ while (($#)); do
   esac
   shift
 done
+if [[ -z $kv_cache_limit ]]; then
+  if ((context_set)); then
+    kv_cache_limit=$context
+  else
+    kv_cache_limit=memory
+  fi
+fi
 (( !check || (!dry && !export_only) )) || fail '--check is standalone'
 [[ $gpu =~ ^(pro6000|spark)?$ ]] || fail 'Use --gpu pro6000 or --gpu spark'
 [[ $drafter =~ ^(dfly6|fp8|bf16|off)$ ]] || fail 'Unknown --drafter'
@@ -64,9 +91,18 @@ done
 [[ $device =~ ^[0-9]+$ ]] || fail 'Invalid --device'
 [[ $port =~ ^[1-9][0-9]{0,4}$ && $port -le 65535 ]] || fail 'Invalid --port'
 [[ $context =~ ^[1-9][0-9]{0,6}$ && $context -le 1048576 ]] || fail 'Invalid --context (1 to 1048576)'
+[[ $kv_cache_limit =~ ^(auto|memory|context|concurrency|[1-9][0-9]*)$ ]] ||
+  fail 'Invalid --kv-cache-limit (auto, memory, context, concurrency, or positive integer)'
 [[ -z $concurrency || $concurrency =~ ^[1-9][0-9]*$ ]] || fail 'Invalid --max-concurrency'
 [[ -z $memory || $memory =~ ^-?[0-9]+([.][0-9]+)?([KMGT]i?B?)?$ ]] || fail 'Invalid --memory-limit'
+[[ -z $prefix_cache_memory || $prefix_cache_memory =~ ^([1-9][0-9]*([.][0-9]+)?|0[.][0-9]*[1-9][0-9]*)([KMGT]i?B?)?$ ]] ||
+  fail 'Invalid --prefix-cache-memory'
 [[ $work == /* ]] || work=$PWD/$work
+if [[ -z $prefix_cache_disk ]]; then
+  prefix_cache_disk=$work/prefix_cache
+elif [[ $prefix_cache_disk != off && $prefix_cache_disk != /* ]]; then
+  prefix_cache_disk=$PWD/$prefix_cache_disk
+fi
 
 # An explicit dry-run can be prepared on a CPU laptop. Real runs always
 # inspect the selected device, even when the caller supplied a profile.
@@ -75,7 +111,7 @@ if (( !dry && !check )); then
     fail 'Mocks are restricted to --dry-run and --check'
 fi
 hardware_error() {
-  fail "$*. The 78.97 GiB full resident stack requires Blackwell CC >= 12.0. Use RTX PRO 6000 (96 GB) or DGX Spark GB10 (121 GiB UMA)."
+  fail "$*. Blackwell-only (sm_120/sm_121, CC >= 12.0, CUDA >= 13.0): the 78.97 GiB full resident stack requires RTX PRO 6000 Blackwell (96 GB) or DGX Spark GB10 (121 GiB UMA). Pre-Blackwell GPUs and 16-32 GB cards are unsupported."
 }
 if [[ -z $gpu || -n ${HY41_INSTALL_MOCK_GPU:-} || $dry == 0 ]]; then
   arch=${HY41_INSTALL_MOCK_ARCH:-$(uname -m)}
@@ -108,8 +144,16 @@ if [[ -z $gpu || -n ${HY41_INSTALL_MOCK_GPU:-} || $dry == 0 ]]; then
   gpu=$detected
   printf 'Detected %s (%s MiB, CC %s, %s)\n' "$name" "$mib" "$cc" "$arch"
 fi
+if [[ $gpu == spark && -z $memory ]]; then
+  memory=-16G
+fi
 
-printf 'STAGING | %s | device %s | --drafter %s | --context %s\n' "$gpu" "$device" "$drafter" "$context"
+printf 'STAGING | %s | device %s | --drafter %s | --context %s | --kv-cache-limit %s\n' \
+  "$gpu" "$device" "$drafter" "$context" "$kv_cache_limit"
+printf 'Prefix cache disk: %s | Memory limit: %s%s\n' \
+  "$prefix_cache_disk" "${memory:-auto (no cap)}" \
+  "${prefix_cache_memory:+ | Prefix cache memory: $prefix_cache_memory}"
+printf 'Hardware note: Blackwell-only (sm_120/sm_121, CC >= 12.0, CUDA >= 13.0). Keep --dir on a local NVMe SSD (>= 220 GiB free; never HDD, NAS, or network mounts for the 127 GB SSD-Engram shards).\n'
 if (( !dry )); then
   for tool in git uv cargo nvcc hf python3; do
     command -v "$tool" >/dev/null || fail "Missing required tool: $tool"
@@ -124,8 +168,8 @@ if (( !dry )); then
     free=$(df -Pk -- "$parent" | awk 'END {print int($4/1048576)}')
   fi
   [[ $free =~ ^[0-9]+$ && $free -ge 220 ]] ||
-    fail "Need at least 220 GiB free for EXL3 and 118.02 GiB SSD-Engram, found $free GiB. Choose another --dir."
-  printf 'Preflight passed. %s GiB free.\n' "$free"
+    fail "Need at least 220 GiB free on a local NVMe SSD for EXL3 and 118.02 GiB (~127 GB) SSD-Engram (never HDD, NAS, or network mounts), found $free GiB. Choose another local NVMe --dir."
+  printf 'Preflight passed. %s GiB free on target filesystem (ensure local NVMe SSD, not HDD or NAS).\n' "$free"
   if ((check)); then exit 0; fi
 fi
 
@@ -155,7 +199,13 @@ export_cmd=(env PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
   uv run --directory "$runtime" --no-sync ignition export "$model"
   --config "$config" --gpus "$device" --engram-storage disk --kv-cache-dtype fp8)
 serve=(--gpus "$device" --host "$host" --port "$port"
-  --embedding-table-storage disk --kv-cache-limit "$context" --config "$config")
+  --embedding-table-storage disk --kv-cache-limit "$kv_cache_limit" --config "$config")
+if [[ $prefix_cache_disk != off ]]; then
+  serve+=(--prefix-cache-disk "$prefix_cache_disk")
+fi
+if [[ -n $prefix_cache_memory ]]; then
+  serve+=(--prefix-cache-memory "$prefix_cache_memory")
+fi
 if [[ $drafter == off ]]; then
   export_cmd+=(--no-mtp)
 else
@@ -196,6 +246,9 @@ if [[ $drafter == fp8 || $drafter == bf16 ]]; then
   python3 "$root/scripts/check_checkpoint.py" "$model" "$drafter"
 fi
 mkdir -p "$work/weights" "$work/cores"
+if [[ $prefix_cache_disk != off ]]; then
+  mkdir -p "$prefix_cache_disk"
+fi
 if [[ ! -e $recipes ]]; then "${clone_recipes[@]}"; fi
 if [[ ! -e $runtime ]]; then
   "${clone_runtime[@]}"
@@ -214,12 +267,17 @@ if [[ $drafter == dfly6 || $drafter == off ]]; then
   "${download[@]}"
   python3 "$root/scripts/check_checkpoint.py" "$model" "$drafter"
 fi
-# Keep the core cache on the selected NVMe filesystem.
+# Keep the core cache and disk prefix cache on the selected local NVMe filesystem.
 python3 -c '
 import json, pathlib, sys
-path, cache = map(pathlib.Path, sys.argv[1:])
-path.write_text("[paths]\ncore_cache = " + json.dumps(str(cache), ensure_ascii=False) + "\n")
-' "$config" "$work/cores"
+path = pathlib.Path(sys.argv[1])
+core_cache = sys.argv[2]
+prefix_cache = sys.argv[3]
+lines = ["[paths]", "core_cache = " + json.dumps(core_cache, ensure_ascii=False)]
+if prefix_cache != "off":
+    lines.append("prefix_cache = " + json.dumps(prefix_cache, ensure_ascii=False))
+path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+' "$config" "$work/cores" "$prefix_cache_disk"
 log=$work/export.log
 "${export_cmd[@]}" 2>&1 | tee "$log"
 core=$(sed -n 's/^.*Exported cache entry:[[:space:]]*//p' "$log" | tail -n 1 | tr -d '\r')

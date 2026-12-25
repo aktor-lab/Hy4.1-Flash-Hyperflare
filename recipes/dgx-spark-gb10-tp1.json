@@ -7,6 +7,12 @@
   "model": "aktor-lab/Hy4.1-Flash-EXL3-4.0bpw",
   "context": 1048576,
   "kv_cache_dtype": "fp8",
+  "kv_cache_limit": "memory",
+  "shared_kv": true,
+  "prefix_cache": "disk",
+  "prefix_cache_flag": "--prefix-cache-disk",
+  "memory_limit": "-16G",
+  "recommended_reserve_gib": "10-16",
   "embedding_table_storage": "disk",
   "vision": "SigLIP2",
   "tool_parser": "HY_V4_ARGUMENT_TAGS",
@@ -28,7 +34,9 @@
     "--embedding-table-storage",
     "disk",
     "--kv-cache-limit",
-    "1048576",
+    "memory",
+    "--memory-limit",
+    "-16G",
     "--mtp-draft-tokens",
     "3"
   ]

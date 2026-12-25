@@ -2,7 +2,9 @@
 # Export the core first with SigLIP2 enabled, HY_V4_ARGUMENT_TAGS (wire-11)
 # and --kv-cache-dtype fp8 --engram-storage disk --speculative-method dfly21
 # --mtp-draft-tokens 3. Keep the default adaptive confidence_head_with_lc.
-# The serving equivalent is --embedding-table-storage disk --kv-cache-limit 1048576.
+# The serving equivalent is --embedding-table-storage disk --kv-cache-limit memory
+# --prefix-cache-disk ./.hy41-flash/prefix_cache --mtp-draft-tokens 3
+# (plus --memory-limit -16G on DGX Spark GB10).
 # DFly2.1 depth and FP8 KV are inherited from the exported core.
 
 [server]
@@ -12,7 +14,16 @@ port = 8000
 [defaults]
 embedding_table_storage = "disk"
 
+[paths]
+# Keep prefix_cache on a local NVMe SSD only. Never use HDD, NAS, or network mounts.
+prefix_cache = "./.hy41-flash/prefix_cache"
+
 [memory]
-kv_cache_limit = "1048576"
-# On GB10, optionally set a reserve for the OS and Engram page cache.
+kv_cache_limit = "memory"
+# On DGX Spark GB10 (121 GiB UMA), reserve 10-16 GiB (default -16G in install.sh)
+# for the OS and NVMe Engram page cache to prevent host swap thrash at 1M context.
 # reserve = "16G"
+
+# Optional host-RAM warm prefix cache tier for discrete-GPU hosts (e.g. RTX PRO 6000).
+# [prefix_cache]
+# memory = "16G"

@@ -6,7 +6,12 @@
 
 ## 1. Check the target
 
-Use Linux with a 96 GiB RTX PRO 6000 Blackwell on x86-64 or a 121 GiB DGX Spark GB10 on Arm64. The installer checks compute capability 12.0+, at least 88,000 MiB on the discrete profile or 121 GiB on Spark, CUDA Toolkit 13.0+, Git, Python 3, `uv`, Rust `cargo`, `nvcc`, `hf` and 220 GiB free. Use NVMe and budget extra room for build products and exported cores. Configure read access to the private Git and HF repositories before downloading.
+> [!IMPORTANT]
+> **Blackwell-only & Local NVMe SSD**: Hy4.1-Flash EXL3 requires a Blackwell GPU (`sm_120` RTX PRO 6000 96 GB on x86-64, or `sm_121` DGX Spark GB10 121 GiB UMA on Arm64) with compute capability `>= 12.0` and CUDA Toolkit `13.0+`. Pre-Blackwell GPUs (`RTX 4090`, `3090`, `A100`, `H100`) and 16-32 GB consumer cards are unsupported. Run `./install.sh --check` before downloading ~212 GB.
+>
+> Place `$work` (`--dir`), the 127 GB BF16 SSD-Engram shards, exported core cache and disk prefix cache on a **local NVMe SSD** with at least `220 GiB` free. **Do NOT use HDD, NAS, or network mounts.**
+
+The installer checks compute capability 12.0+, at least 88,000 MiB on the discrete profile or 121 GiB on Spark, CUDA Toolkit 13.0+, Git, Python 3, `uv`, Rust `cargo`, `nvcc`, `hf` and 220 GiB free. Budget extra local NVMe room for build products, exported cores and the disk prefix cache. Configure read access to the private Git and HF repositories before downloading.
 
 Start in the root of this kit. Use a single shell for the commands below. Select the same device for preflight, export and serving.
 
@@ -68,11 +73,13 @@ The staging snapshot consolidates the four EXL3 overlays and DFly6. Keep the fou
 
 ## 5. Export the core
 
-Write a workspace-local config for the core cache. See [the TOML example](../recipes/flare-config.example.toml) for server defaults.
+Create workspace-local core and disk prefix cache directories on your local NVMe SSD (never HDD or NAS) and write both under `[paths]`. See [the TOML example](../recipes/flare-config.example.toml) for server defaults.
 
 ```bash
+mkdir -p "$work/cores" "$work/prefix_cache"
 config="$work/cores/export-config.toml"
-python3 -c 'import json,sys; print("[paths]\ncore_cache = " + json.dumps(sys.argv[1]))' "$work/cores" > "$config"
+python3 -c 'import json,sys; print("[paths]\ncore_cache = " + json.dumps(sys.argv[1]) + "\nprefix_cache = " + json.dumps(sys.argv[2]))' \
+  "$work/cores" "$work/prefix_cache" > "$config"
 PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True \
   uv run --directory "$runtime" --no-sync ignition export "$model" \
   --config "$config" --gpus "$device" --engram-storage disk --kv-cache-dtype fp8 \
@@ -81,15 +88,29 @@ core=$(sed -n 's/^.*Exported cache entry:[[:space:]]*//p' "$work/export.log" | t
 test -n "$core" && test -e "$core" || exit 1
 ```
 
-The recipe includes SigLIP2 by default. Adaptive DFly2.1 uses `confidence_head_with_lc`. Add `--two-stage-lm-head` for the optional TP1 shortlist. For plain decode replace both speculative options with `--no-mtp` and omit the draft flag at launch. Export prepares the native context. The launcher's `--context N` maps to the runtime's shared KV target.
+The recipe includes SigLIP2 by default. Adaptive DFly2.1 uses `confidence_head_with_lc`. Add `--two-stage-lm-head` for the optional TP1 shortlist. For plain decode replace both speculative options with `--no-mtp` and omit the draft flag at launch. Export prepares the native 1,048,576-token context. At serve time, `install.sh` defaults to `--kv-cache-limit memory` (or maps an explicit `--context N` to `--kv-cache-limit N` when `--kv-cache-limit` is unset).
 
 ## 6. Serve and smoke test
+
+On **RTX PRO 6000 Blackwell** (no artificial `--memory-limit` cap):
 
 ```bash
 "$flare" run "$core" --config "$config" --gpus "$device" \
   --host 127.0.0.1 --port 8000 --embedding-table-storage disk \
-  --kv-cache-limit 1048576 --mtp-draft-tokens 3
+  --kv-cache-limit memory --prefix-cache-disk "$work/prefix_cache" \
+  --mtp-draft-tokens 3
 ```
+
+On **DGX Spark GB10** (121 GiB UMA), add `--memory-limit -16G` (default in `install.sh`, adjustable within `10-16 GiB`, e.g. `-10G` to `-16G`, to reserve headroom for the OS and NVMe Engram page cache and prevent host swap thrash at 1M context):
+
+```bash
+"$flare" run "$core" --config "$config" --gpus "$device" \
+  --host 127.0.0.1 --port 8000 --embedding-table-storage disk \
+  --kv-cache-limit memory --prefix-cache-disk "$work/prefix_cache" \
+  --memory-limit -16G --mtp-draft-tokens 3
+```
+
+Optionally pass `--prefix-cache-memory 16G` on discrete-GPU hosts to add a host-RAM warm prefix cache tier, or omit `--prefix-cache-disk` (pass `--prefix-cache-disk off` to `install.sh`) if you want to disable disk prefix caching.
 
 Use the exported cache entry for `flare run`. Keep the server running. In another shell at the kit root, inspect the model ID and send a short prompt.
 
@@ -100,7 +121,73 @@ curl -fsS http://127.0.0.1:8000/v1/chat/completions \
   -d '{"model":"Hy4.1-Flash","messages":[{"role":"user","content":"Reply with OK."}],"reasoning_effort":"no_think","max_tokens":32}'
 ```
 
-For tools send OpenAI-compatible `tools` definitions and inspect `message.tool_calls`. The Hy frontend encodes `<tool_calls:opensource>` with `ToolParserKind::HY_V4_ARGUMENT_TAGS` (wire-11). Confirm a nested argument round trip before qualifying a new build. Also send a local test image to confirm SigLIP2 processing.
+### Agentic coding harnesses and tool-calling smoke tests
+
+The Hy frontend encodes `<tool_calls:opensource>` with `ToolParserKind::HY_V4_ARGUMENT_TAGS` (wire-11). Confirm a nested argument round trip and a local test image (SigLIP2) before qualifying a new build.
+
+Two client details matter for coding harnesses:
+
+1. **`reasoning_effort` vs `max_tokens`**: default `"high"` spends thinking tokens before emitting `tool_calls`. Use generous `max_tokens` (`>= 1024-2048`+) with `"reasoning_effort": "high"`, or set `"reasoning_effort": "no_think"` for fast low-budget (`256`-token) tool calls.
+2. **OpenAI `strict: true` tool schemas**: every key in `parameters.properties` MUST appear in `parameters.required` (use nullable types such as `["string", "null"]` for optional params, or set `"strict": false`). Omitting a property from `required` under `strict: true` returns HTTP 400.
+
+Fast low-budget tool call (`no_think` + `strict: true` with nullable optional param):
+
+```bash
+curl -fsS http://127.0.0.1:8000/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "model": "Hy4.1-Flash",
+    "reasoning_effort": "no_think",
+    "max_tokens": 256,
+    "messages": [{"role": "user", "content": "Read src/main.rs lines 1 to 20."}],
+    "tools": [{
+      "type": "function",
+      "function": {
+        "name": "read_file",
+        "description": "Read a file range.",
+        "strict": true,
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "path": {"type": "string"},
+            "range": {"type": ["string", "null"]}
+          },
+          "required": ["path", "range"]
+        }
+      }
+    }]
+  }'
+```
+
+Deep-thinking tool call (`reasoning_effort: "high"` with generous `max_tokens` and `"strict": false` for optional params):
+
+```bash
+curl -fsS http://127.0.0.1:8000/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "model": "Hy4.1-Flash",
+    "reasoning_effort": "high",
+    "max_tokens": 2048,
+    "messages": [{"role": "user", "content": "Inspect Cargo.toml before proposing edits."}],
+    "tools": [{
+      "type": "function",
+      "function": {
+        "name": "read_file",
+        "description": "Read a file.",
+        "strict": false,
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "path": {"type": "string"},
+            "range": {"type": "string"}
+          },
+          "required": ["path"]
+        }
+      }
+    }]
+  }'
+```
 
 ## 7. Record an independent receipt
 

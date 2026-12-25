@@ -2,21 +2,29 @@
 
 Both wrappers call [install.sh](../install.sh) with a fixed target profile. The matching JSON files describe the default export and serving arguments. Run from the repository root.
 
+> [!IMPORTANT]
+> **Blackwell-only (`sm_120` / `sm_121`, CC >= 12.0, CUDA 13.0+) & Local NVMe SSD (`>= 220 GiB` free)**: run `./install.sh --check` before downloading ~212 GB. Do NOT place `--dir`, prefix cache, or the 127 GB SSD-Engram shards on HDD or NAS/network mounts.
+
 | Profile | Manifest | Preview |
 | --- | --- | --- |
 | RTX PRO 6000 Blackwell · x86-64 · 96 GiB | [RTX JSON](rtx-pro-6000-96gb.json) | `./recipes/start-rtx-pro-6000.sh --dry-run` |
 | DGX Spark GB10 · Arm64 · 121 GiB UMA | [Spark JSON](dgx-spark-gb10-tp1.json) | `./recipes/start-dgx-spark-tp1.sh --dry-run` |
 
-Replace `--dry-run` with `--check` on the target machine. Omit both flags to build, export and serve. [Manual setup](../docs/MANUAL_INSTALL.md) covers private staging access, matching alternative checkpoints and pin verification.
+Replace `--dry-run` with `--check` on the target machine. Omit both flags to build, export and serve. [Manual setup](../docs/MANUAL_INSTALL.md) covers private staging access, matching alternative checkpoints, pin verification and agentic tool-calling curl examples (`reasoning_effort` and `strict: true` schemas).
 
-- **Export** uses `--engram-storage disk --kv-cache-dtype fp8 --speculative-method dfly21 --mtp-draft-tokens 3`. Vision stays enabled. DFly2.1 uses adaptive `confidence_head_with_lc`. The Hy frontend selects `HY_V4_ARGUMENT_TAGS` (wire-11).
-- **Serve** uses `--embedding-table-storage disk --kv-cache-limit 1048576 --mtp-draft-tokens 3`. The launcher maps `--context` to the shared KV target. Memory pressure and other active requests can reduce available context.
-- **Overrides** include `--device`, `--max-concurrency`, `--memory-limit`, `--two-stage-lm-head`, `--host`, `--port`, `--dir` and `--export-only`. Spark operators can reserve memory for the OS and Engram page cache with a negative memory limit.
+- **Export** uses `--engram-storage disk --kv-cache-dtype fp8 --speculative-method dfly21 --mtp-draft-tokens 3`. SigLIP2 vision stays enabled. DFly2.1 uses adaptive `confidence_head_with_lc`. The Hy frontend selects `HY_V4_ARGUMENT_TAGS` (wire-11).
+- **Serve** uses `--embedding-table-storage disk --kv-cache-limit memory --prefix-cache-disk <dir>/prefix_cache --mtp-draft-tokens 3`. `--kv-cache-limit memory` fills available GPU memory for a large shared FP8 KV pool up to full 1M+ shared tokens while exporting the native `1,048,576` context. Disk prefix caching is enabled by default on local NVMe (and also written to `[paths] prefix_cache` in `export-config.toml`).
+- **DGX Spark reserve** defaults to `--memory-limit -16G` (recommended `10-16 GiB`, e.g. `-10G` to `-16G`) so the OS and NVMe Engram page cache do not cause host swap thrash at 1M context on the 121 GiB UMA pool. RTX PRO 6000 leaves `--memory-limit` unset unless explicitly passed.
+- **Overrides** include `--device`, `--kv-cache-limit`, `--context` (maps to `--kv-cache-limit N` when `--kv-cache-limit` is unset), `--prefix-cache-disk <DIR|off>`, `--prefix-cache-memory <SIZE>`, `--max-concurrency`, `--memory-limit`, `--two-stage-lm-head`, `--host`, `--port`, `--dir` and `--export-only`.
 
 ```bash
-./recipes/start-dgx-spark-tp1.sh --dry-run --memory-limit 96G --context 262144
-./recipes/start-rtx-pro-6000.sh --dry-run --two-stage-lm-head --device 0
+./recipes/start-dgx-spark-tp1.sh --dry-run --memory-limit -12G --context 262144
+./recipes/start-rtx-pro-6000.sh --dry-run --prefix-cache-memory 16G --two-stage-lm-head --device 0
 ./install.sh --help
 ```
 
-The optional [flare-config.example.toml](flare-config.example.toml) sets runtime defaults when passed via `--config` to `flare run`. KV dtype, the parser, vision and draft graphs are part of the exported core.
+The optional [flare-config.example.toml](flare-config.example.toml) sets runtime defaults (`embedding_table_storage = "disk"`, `kv_cache_limit = "memory"`, and local NVMe `[paths] prefix_cache`) when passed via `--config` to `flare run`. KV dtype, the parser, vision and draft graphs are part of the exported core.
+
+## Optional Future Slot (Not Currently Supported)
+
+A 32 GB VRAM + Host RAM Expert Offload profile slot is reserved in [ENGINE_PIN.json](../ENGINE_PIN.json) (`optional_offload_32gb`, currently `supported: false`) and will only be populated if verified 32 GB cap qualification receipts pass.
