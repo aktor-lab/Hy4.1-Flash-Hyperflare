@@ -2,6 +2,8 @@
 
 **Option B · Astra Max** by Lasse (@lasse_ai) and Niklas Lenz (@niklaslenz_ai)
 
+Option A (Nano Banana) candidates are pending until upstream capacity returns for `gemini-nano-banana-3` (HTTP 503). Option B (Astra Max) remains pre-populated as the default pair.
+
 - [Social preview](social-preview.png) · [Option B candidate](candidates/option_b_astra_max_social_preview.png)
 - [README hero](preview-banner.png) · [Option B candidate](candidates/option_b_astra_max_hero_banner.png)
 
