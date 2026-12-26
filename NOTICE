@@ -19,7 +19,7 @@ Tencent Hy4.1-flash
 
 NVIDIA Hyperflare and the Aktor Lab recipe integration
   https://github.com/NVIDIA/hyperflare-inference
-  https://github.com/aktor-lab/hyperflare-recipes
+  https://github.com/local-inference-lab/hyperflare-blackwell-recipes
   Apache-2.0. See the upstream LICENSE, NOTICE and third-party notices.
 
 ExLlamaV3

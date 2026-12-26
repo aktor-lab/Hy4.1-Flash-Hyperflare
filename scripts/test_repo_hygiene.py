@@ -147,6 +147,7 @@ def verify_no_private_repo_urls():
         Path("install.sh"),
         Path("ENGINE_PIN.json"),
         Path("aktor.json"),
+        Path("NOTICE"),
         Path("README.md"),
         Path("BENCHMARKS.md"),
         Path("docs/MANUAL_INSTALL.md"),

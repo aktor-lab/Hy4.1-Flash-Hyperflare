@@ -106,6 +106,7 @@ Paired bootstrap 95% CIs vs RC1 confirm non-regression on both platforms:
 - **`five_domain` decode (`c=1`, `20/20` finishes, `4,588/4,588` exact output tokens)**:
   - M1: `23.245 tok/s` (`43.020 ms/round`, `2.03x` vs RC1 `11.432`, 5-domain prefill `466.47 tok/s`).
   - Adaptive DFly2.1 d3: `33.48 tok/s` (`64.025 ms/round`, `tau = 2.1436`, accept rate `56.29%`, `1.440x` vs v1.1 M1, `2.18x` vs RC1 `15.387`, 5-domain prefill `448.64 tok/s`).
+  - Matched 5-domain prefill speedup vs RC1: `8.79x` M1 / `8.33x` d3 (`466.47 / 448.64` vs RC1 `53.08 / 53.84 tok/s`).
   - Per-domain DFly2.1 d3 decode: `chat` `27.672`, `code` `41.595`, `long_context` `25.026`, `reasoning` `40.50`, `tools` `42.951` tok/s.
   - Cross-build exact match vs RC1 M1: `1/20`.
 - **Cold prefill ladder (`12/12` exact trials, M1 / d3 tok/s by TTFT)**:
@@ -114,7 +115,7 @@ Paired bootstrap 95% CIs vs RC1 confirm non-regression on both platforms:
   - `M=256`: `506.91 / 493.96 tok/s`
   - `M=512`: `609.42 / 482.11 tok/s`
   - `M=1024`: `568.21 / 366.84 tok/s`
-  - `M=2048`: `524.86 / 532.89 tok/s` (`~9.9x` vs RC1 `53.1 / 53.8`)
+  - `M=2048`: `524.86 / 532.89 tok/s`
 - **Mixed-cache 8-slot concurrency (wall E2E, `61/61` exact rows, M1 / d3 tok/s)**:
   - `c=1`: `22.09 / 27.95 tok/s` (`1/1` exact)
   - `c=4`: `51.83 / 51.29 tok/s` (`4/4` exact)
@@ -128,6 +129,6 @@ Paired bootstrap 95% CIs vs RC1 confirm non-regression on both platforms:
   - Swap & host paging (not swap-free): process VmSwap peak `8.26 MiB` (d3) / `36.39 MiB` (M1); host paging `62,790` pages in / `10,349` pages out on d3 (`127,008` in / `0` out on M1).
 - **Acceptance gates**: canonical static `5/5`, live `6/6` (M1 and d3), structured `11/11` (M1 and d3).
 - **Diagnostic disclosures**:
-  - **Earlier Spark 48-vs-40 snapshot eviction miss**: a `3,396`-token prefix hit on fresh starts reusing `3,372` tokens and long-cache `5,184` tokens was missed under prior full snapshot pressure before the 40-slot v1.1 calibration.
+  - **Earlier Spark 48-vs-40 snapshot eviction miss**: both RC1 and v1.1 allocate `40` shared snapshot slots; the earlier `3,396`-token prefix miss occurred after `48` snapshots from the 20-prompt 5-domain run competed for those `40` slots (fresh starts hit `3,372/3,396` tokens and long-cache hit `5,184` tokens).
   - **TF32 `18-ULP` diagnostic**: `stage3_tf32_worst_outlier_swa_s64_p0` (coord `[1, 41, 149]`, cand `0.00138092` vs ref `0.00151599`, abs err `0.00013507`, `18 ULP`) fails under the original `1-ULP` criterion; the 3-way FP32 audit and all live/KL gates passed.
   - **KL (`job-fbd7614a5a`, FP8 KV)**: `fresh72` `0.009757` (`97.002%` top-1, `37,556` pos), `fresh70` sensitivity excl. `fresh0027`, `fresh0042` `0.010188` (`96.923%` top-1, `35,419` pos).
