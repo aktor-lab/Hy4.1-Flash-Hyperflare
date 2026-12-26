@@ -1,7 +1,7 @@
 {
   "aktor_manifest": 1,
   "recipe": "Hy4.1-Flash-Hyperflare",
-  "status": "STAGING",
+  "status": "v1.1",
   "tool_version": ">=0.1.6,<0.2",
   "model": "Hy4.1-Flash",
   "model_aliases": [

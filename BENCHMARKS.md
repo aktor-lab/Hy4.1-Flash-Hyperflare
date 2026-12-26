@@ -1,10 +1,10 @@
-# Hy4.1-Flash Candidate B qualification
+# Hy4.1-Flash Candidate B qualification (v1.1)
 
-**Private staging** · Lasse (@lasse_ai) and Niklas Lenz (@niklaslenz_ai) · [Serving kit](README.md) · [Machine-readable results](ENGINE_PIN.json)
+**v1.1 Release** · Lasse (@lasse_ai) and Niklas Lenz (@niklaslenz_ai) · [Serving kit](README.md) · [Machine-readable results](ENGINE_PIN.json)
 
 ## What changed
 
-The reference for each KL score is the BF16 oracle. The baseline for relative changes is the **4.0 bpw EXL3 MUL1 anchor**. We applied the following sparse overlays before scoring Candidate B at **4.1821 effective bpw**.
+The reference for each KL score is the BF16 oracle. The baseline for relative quant changes is the **4.0 bpw EXL3 MUL1 anchor**. We applied the following sparse overlays before scoring Candidate B at **4.1821 effective bpw**.
 
 | Overlay | K | Tensors |
 | --- | ---: | --- |
@@ -20,29 +20,29 @@ KL is token-weighted. Percentage change uses the unrounded scores. Top-1 is agre
 The `heldout_240` split contains 219,128 scored positions across nine domains. The same split was used during refinement. The independent test below measures generalization.
 
 | KV | Anchor KL | Candidate B KL | Change | Cluster 95% CI for change | Significance | Domains improved |
-| --- | ---: | ---: | ---: | --- | --- | ---: |
+| --- | ---: | ---: | ---: | --- | --- | --- |
 | BF16 | 0.006661 | 0.005750 | -13.67% | [-15.16%, -12.39%] | `p_holm < 0.0001` | 9/9 |
 | Q8 | 0.006647 | 0.005812 | -12.57% | [-13.63%, -11.46%] | `p < 0.0001` | 9/9 |
 
 BF16 KV improved on **196/240 prompts**. On the separate reused `vision_200` split (750 positions with the BF16 SigLIP2 ViT), anchor KL was **0.044244** and Candidate B KL was **0.018605**, a **-57.95%** change.
 
-## Fresh confirmation across engines
+## Fresh confirmation across engines (v1.1)
 
-We froze Candidate B before scoring `fresh_confirm_72` (72 prompts across nine domains, `37,556` scored positions). A dense stride-1 disjointness audit confirmed zero scored-span 24-gram overlaps with `calib_640` and zero ID or exact-hash overlaps with `heldout_240`, while identifying two partial scored-span 24-gram overlaps with `heldout_240` (`fresh0027`, `fresh0042`). We report both the full 72-item result and the 70-item sensitivity result excluding those two items (`35,419` positions).
+We froze Candidate B before scoring `fresh_confirm_72` (72 prompts across nine domains, `37,556` scored positions). A dense stride-1 disjointness audit confirmed zero scored-span 24-gram overlaps with `calib_640` and zero ID or exact-hash overlaps with `heldout_240`, while identifying two partial scored-span 24-gram overlaps with `heldout_240` (`fresh0027`, `fresh0042`). We report both the full 72-item result (`fresh72`) and the 70-item sensitivity result (`fresh70`) excluding those two items (`35,419` positions).
 
-| Engine and KV | Split | Anchor KL | Candidate B KL | Change vs anchor | Candidate B top-1 |
+| Engine and KV | Split | Anchor KL | Candidate B KL | Delta vs RC1 / Anchor | Candidate B top-1 |
 | --- | --- | ---: | ---: | ---: | ---: |
-| ExLlamaV3 BF16 | `fresh_confirm_72` (72 items) | 0.010416 | 0.009132 | -12.32% | 97.06% |
-| ExLlamaV3 Q8 | `fresh_confirm_72` (72 items) | 0.010418 | 0.009390 | -9.87% | 96.93% |
-| Hyperflare FP8 (RTX frozen core `00705d84`) | `fresh_confirm_72` (72 items, 37,556 pos) | No paired anchor | 0.009756 | N/A | 96.893% |
-| Hyperflare FP8 (RTX frozen core `00705d84`) | Sensitivity excl. `fresh0027`, `fresh0042` (70 items, 35,419 pos) | No paired anchor | 0.010183 | N/A | 96.812% |
-| Hyperflare FP8 (DGX Spark GB10 core `21a9daca`) | `fresh_confirm_72` (72 items, 37,556 pos) | No paired anchor | 0.009953 | N/A | 96.9752% |
-| Hyperflare FP8 (DGX Spark GB10 core `21a9daca`) | Sensitivity excl. `fresh0027`, `fresh0042` (70 items, 35,419 pos) | No paired anchor | 0.010386 | N/A | 96.9056% |
-| Hyperflare BF16 | `fresh_confirm_72` (72 items) | No paired anchor | 0.009442 | N/A | 96.95% |
+| ExLlamaV3 BF16 | `fresh_confirm_72` (72 items) | 0.010416 | 0.009132 | -12.32% vs anchor | 97.06% |
+| ExLlamaV3 Q8 | `fresh_confirm_72` (72 items) | 0.010418 | 0.009390 | -9.87% vs anchor | 96.93% |
+| Hyperflare BF16 | `fresh_confirm_72` (72 items) | No paired anchor | 0.009442 | +0.000052 vs EXL3 Q8 | 96.95% |
+| Hyperflare FP8 (RTX PRO 6000 v1.1) | `fresh72` (72 items, 37,556 pos) | No paired anchor | 0.009718 | -0.000038 vs RC1 (0.009756) | 96.837% |
+| Hyperflare FP8 (RTX PRO 6000 v1.1) | `fresh70` excl. `fresh0027`, `fresh0042` (70 items, 35,419 pos) | No paired anchor | 0.010136 | -0.000046 vs RC1 (0.010183) | 96.745% |
+| Hyperflare FP8 (DGX Spark GB10 v1.1, core `a49415ae`) | `fresh72` (72 items, 37,556 pos) | No paired anchor | 0.009757 | -0.000195 vs RC1 (0.009953) | 97.002% |
+| Hyperflare FP8 (DGX Spark GB10 v1.1, core `a49415ae`) | `fresh70` excl. `fresh0027`, `fresh0042` (70 items, 35,419 pos) | No paired anchor | 0.010188 | -0.000198 vs RC1 (0.010386) | 96.923% |
 
-Hyperflare BF16 KV is **0.000052 KL** above ExLlamaV3 Q8 KV. The reused BF16 improvement and this fresh result come from different splits.
-
-**DGX Spark GB10 (`sm_121a`) fidelity status**: Spark Candidate B greedy output IDs match `4,513/4,513` (`20/20` prompts) across M1 and adaptive DFly2.1 d3 arms. Spark-specific Candidate B FP8 KV KL (`job-142aef254b`, `fully_qualified`, full FP32 K8 `lm_head`, `0 B` Engram VRAM; summary SHA-256 `58d065cbef234aff278ab554f3f4de43cbb165bd5cc0f2cdab75d34527431e55`) passed with **0.004893 mean KL** (`0.0048934221`, `98.0278%` top-1, `23,759/24,237` scored positions; receipt SHA-256 `433d7652231a1e4230118b01a73eaf75425079f83e70b7535c326682eb1d8f8a`) on `locked20` (`heldout_240` locked 20 prompts), **0.009953 mean KL** (`0.0099525392`, `96.9752%` top-1, `36,420/37,556` scored positions; receipt SHA-256 `edce54c1514c72fec89c38141c8ea801cb2314bb846fab9a47d7656604671b39`) on `fresh_confirm_72`, and **0.010386 mean KL** (`0.01038561`, `96.9056%` top-1, `34,323/35,419` scored positions) on the `fresh70` sensitivity split excluding the two partial `heldout_240` scored-span 24-gram overlaps (`fresh0027`, `fresh0042`). Prior anchor KL results are excluded and never reused for Spark Candidate B.
+Paired bootstrap 95% CIs vs RC1 confirm non-regression on both platforms:
+- **RTX PRO 6000 v1.1 (`kl_bf16`)**: `fresh72` delta `-0.000038` (95% CI `[-0.000278, 0.000193]`, top-1 `96.837%` vs RC1 `96.893%`); `fresh70` delta `-0.000046` (95% CI `[-0.000295, 0.000201]`, top-1 `96.745%` vs RC1 `96.812%`).
+- **DGX Spark GB10 v1.1 (FP8 KV, `job-fbd7614a5a`)**: `fresh72` delta `-0.000195` (95% CI `[-0.000648, 0.000130]`, top-1 `97.002%` / `36,430/37,556` vs RC1 `96.975%`); `fresh70` delta `-0.000198` (95% CI `[-0.000660, 0.000150]`, top-1 `96.923%` / `34,329/35,419` vs RC1 `96.906%`). Prior anchor KL results are excluded and never reused.
 
 ## Memory and context
 
@@ -53,40 +53,81 @@ Hyperflare BF16 KV is **0.000052 KL** above ExLlamaV3 Q8 KV. The reused BF16 imp
 | Vision | ~0.87 GiB | BF16 SigLIP2 |
 | **Resident stack** | **78.97 GiB** | Before KV, graph and runtime overhead |
 | Engram on NVMe | 118.02 GiB (~127 GB) | Four BF16 shards, 0 B GPU VRAM (`disk` mode) |
-| RTX PRO 6000 FP8 MLA KV | 9.6 GiB | `1,147,008` KV slots (`1,048,576` context), sampled VRAM `95,049 MiB` M1 / `95,089 MiB` (`92.86 GiB`) d3 (`0.0 MiB` post-vision delta, `97,887 MiB` total), host VM HWM `5.841 GiB` |
-| DGX Spark FP8 MLA KV (`--memory-limit -10G`) | 9.85 GiB (M1) / 9.31 GiB (d3) | `1,211,520` (M1) / `1,144,448` (d3) KV tokens (`1,048,576` context), sampled system memory `112.07 GiB` M1 / `111.46 GiB` d3, five-domain peak process swap `1,058.84 MiB` M1 / `1,771.68 MiB` d3 |
+| RTX PRO 6000 FP8 MLA KV | 9.6 GiB | `1,147,008` KV slots (`1,048,576` context), sampled VRAM peak `95,261.0 MiB` (`0.0 MiB` post-vision delta, `97,887 MiB` total) |
+| DGX Spark FP8 MLA KV (`--memory-limit -10G`) | 21.6 GiB (M1) / 21.4 GiB (d3) | `2,672,512` (`2.67M`, M1) / `2,653,312` (`2.65M`, d3) FP8 KV tokens (`1,048,576` context), startup `12.9s` M1 / `12.4s` d3, sampled peak memory `111.90 GiB` M1 / `112.13 GiB` d3 (`0.0 MiB` post-vision delta) |
 
-- **RTX PRO 6000 Blackwell** (`sm_120a`, 96 GiB GDDR7, TP1) fits the full stack, native `1,048,576`-token context, disk prefix cache and shared KV pool. VRAM figures are periodic 0.5s `nvidia-smi` samples (not continuous CUDA allocator peak). The launcher defaults to `--kv-cache-limit memory` with no artificial `--memory-limit`.
-- **DGX Spark GB10** (`sm_121a`, Arm64, TP1, 121 GiB UMA) uses single-copy residency when `cudaDevAttrIntegrated != 0`. Verified qualified launch flags are `--embedding-table-storage disk --embedding-table-cache-size 512M --kv-cache-limit auto --memory-limit -10G --mtp-draft-tokens 3` (omitting both `--context` and `--mtp-adaptive-verification`, which come from the exported core). Explicit `-10G` headroom qualifies full `1,048,576` (1M) context (`1,211,520` M1 / `1,144,448` adaptive FP8 KV tokens). A `-12G` diagnostic reserve yielded only `917,504` KV tokens (`< 1,048,576`). Because the static scanner found zero direct serve commands for context, 1M context evidence on Spark is live `6/6` plus the live KV allocations (`1,211,520` M1 / `1,144,448` adaptive covering `1,048,576`).
+- **RTX PRO 6000 Blackwell** (`sm_120a`, 96 GiB GDDR7, TP1) fits the full stack, native `1,048,576`-token context, isolated disk prefix cache (`--prefix-cache-disk`) and shared KV pool. Verified v1.1 serve flags: `--gpus 0 --embedding-table-storage disk --kv-cache-limit memory --prefix-cache-disk ./.hy41-flash/prefix_cache --mtp-draft-tokens 3` (`0` for M1). VRAM peak (`95,261.0 MiB`, `0.0 MiB` post-vision delta) is sampled via `nvidia-smi`.
+- **DGX Spark GB10** (`sm_121a`, Arm64, TP1, 121 GiB UMA) uses single-copy residency when `cudaDevAttrIntegrated != 0`. Verified v1.1 serve flags: `--gpus 0 --embedding-table-storage disk --embedding-table-cache-size 512M --memory-limit -10G --kv-cache-limit auto --mtp-draft-tokens 3` (`0` for M1; explicitly omits `--context` and `--mtp-adaptive-verification`, which come from the exported core). Under `--memory-limit -10G`, v1.1 allocates `2,672,512` (`2.67M`, `21.6 GiB`) FP8 KV tokens on M1 and `2,653,312` (`2.65M`, `21.4 GiB`) on d3 across 40 snapshot slots (`concurrency 8`).
+- **DGX Spark swap & host paging disclosure**: DGX Spark v1.1 runs are not swap-free; live runs measured low process VmSwap peaks of `8.26 MiB` (d3) and `36.39 MiB` (M1), alongside host paging (`vmstat`) of `62,790` pages in / `10,349` pages out on d3 (`127,008` pages in / `0` pages out on M1).
 
-## Live Hyperflare qualification
+## Live Hyperflare qualification (v1.1)
 
-| Live Hyperflare metric | RTX PRO 6000 Blackwell | DGX Spark GB10 (TP1) |
+| Live Hyperflare metric | RTX PRO 6000 Blackwell (`sm_120a`) | DGX Spark GB10 (`sm_121a`, TP1) |
 | --- | --- | --- |
-| Decode (tok/s) | 103.07 -> 128.02 tok/s (1.242x, DFly2.1 d3) | 11.43 -> 15.39 tok/s (1.346x, DFly2.1 d3) |
-| Latency (ms/round) | 9.702 -> 14.277 ms/round | 87.471 -> 134.877 ms/round |
-| Tau (tok/round) | 1.8278 (40/40 exact) | 2.0753 (20/20 prompts, 4,513/4,513 IDs exact) |
-| Concurrency | 182.12 -> 185.20 tok/s (c=16 wall e2e, 67/67 exact) | 24.97 M1 / 23.91 d3 tok/s (B4 wall e2e; B2 14.47 / 14.13) |
-| Prefill (tok/s) | 377.24 M1 vs 376.33 d3 tok/s (uncached / TTFT) | 53.1 M1 -> 53.8 d3 tok/s |
+| Decode (tok/s) | 107.09 -> 140.52 tok/s (1.312x, DFly2.1 d3, cap-256) | 23.245 -> 33.48 tok/s (1.440x, DFly2.1 d3, 5-domain) |
+| Latency (ms/round) | 9.338 -> 14.398 ms/round | 43.020 -> 64.025 ms/round |
+| Tau (tok/round) | 2.0232 (40/40 exact, 9,476/9,476 IDs) | 2.1436 (20/20 prompts, 4,588/4,588 IDs exact) |
+| Concurrency | 242.72 -> 243.33 tok/s (cold c=16 wall E2E, 16/16 exact) | 73.88 M1 / 72.39 d3 tok/s (c=16 mixed 8-slot wall E2E; c=32 75.49 / 73.81) |
+| Prefill (tok/s) | 2,890.71 M1 / 2,861.55 d3 tok/s (cold M=2048; 10k 2,087.98 / 2,054.11) | 524.86 M1 / 532.89 d3 tok/s (cold M=2048; 5-domain 466.47 / 448.64) |
 
-### RTX PRO 6000 Blackwell (`sm_120a`, frozen core `00705d84`)
+### RTX PRO 6000 Blackwell (`sm_120a`)
 
-- **Provenance**: frozen core SHA-256 `00705d8482ad7ca46dbbe6ea9f6f0ab7e7af159b9fa9ead0fcd2dd5530488115`; recipes `9850b49e7136c9a49367215167d8aafaad61db1a` (tree `6bc4c354af98c6bf2fc45f904bba04ec05d50b92`, reconstructed from public `50f7e6aa` + `patches/recipes-rtx.patch`); engine tree `2a7319eae2fc1818620746647c99707cf517172d` (reconstructed from public `bdf5b568` + engine patches `01`, `02`, `03`; `8d91a136` equivalent + patch `e372f045`).
-- **`locked40` 5-domain decode**: M1 `103.07 tok/s` (`9.702 ms/round`, `tau = 1.0`, `e2e = 40.44`) -> Hessian DFly2.1 adaptive d3 `128.02 tok/s` (`1.2421x`, `tau = 1.8278`, `14.277 ms/round`, `e2e = 43.70`, `accept_rate = 50.76%`, `40/40` exact parity).
-  - Per-domain decode (M1 -> d3): `chat_multilingual` `104.96 -> 113.82`, `code` `103.98 -> 161.94`, `long_and_prose` `98.79 -> 104.79`, `reasoning` `104.28 -> 165.95`, `tool_json` `101.32 -> 183.79` tok/s.
-  - vs ExLlamaV3 Candidate B: M1 `103.07` vs `68.89` (`1.4962x`), DFly2.1 d3 `128.02` vs `91.33` (`1.4017x`).
-- **`fresh16` confirmation decode**: M1 `104.96` -> DFly2.1 d3 `120.21 tok/s` (`tau = 1.5909`, `13.234 ms/round`, `16/16` exact).
-- **Concurrency (wall e2e, `67/67` exact across 7 waves)**: `c=16` `182.12` (M1) -> `185.20 tok/s` (DFly2.1 d3; `wall_decode_tok_s` `181.29 -> 184.37`). DFly2.1 d3 waves: `wave1_cold` c=3 `141.16`, `wave2_warm` c=3 `181.25`, `c=1` `118.37`, `c=4` `179.29`, `c=8` `170.72`, `c=16` `185.20`, `c=32` `170.67` tok/s.
-- **Uncached prefill** (`53,915` uncached prompt tokens / aggregate TTFT): `377.24` (M1) vs `376.33 tok/s` (DFly2.1 d3).
-- **Acceptance gates**: static `5/5`, live `6/6` (vision + tools), structured `9/9`, prefix cache cold->warm `0 -> 605/605` (exact raw token IDs), exact parity `40/40` locked + `16/16` fresh + `67/67` concurrent.
+- **Provenance**: recipes commit `f2a78e53b273c41ce19cad5f4fd56cbecbf212d0` (tree `14486d2f7ca12f84cb12ab71682956ce4911d462`, reconstructed from public `50f7e6aa` + `patches/recipes-rtx.patch`); engine tree `2a7319eae2fc1818620746647c99707cf517172d` (reconstructed from public `bdf5b568` + engine patches `01`, `02`, `03`; `8d91a136` equivalent + patch `e372f045`).
+- **Greedy sampling payload**: `temperature=0, top_k=1, top_p=1, seed=0`. Default-sampling parity when `top_k` is omitted is NOT claimed.
+- **`fresh40_256` (cap-256) decode**: `40/40` M1/d3 exact (`9,476/9,476` completion token IDs).
+  - M1: `107.09 tok/s` (`9.338 ms/round`, E2E `81.33 tok/s`).
+  - Adaptive DFly2.1 d3: `140.52 tok/s` (`14.398 ms/round`, `tau = 2.0232`, E2E `98.96 tok/s`; `1.312x` vs v1.1 M1, `1.0523x` decode / `2.1629x` E2E vs RC1 d3).
+  - Cross-build exact match vs RC1 M1: `4/40`.
+- **`fresh40_128` (cap-128) decode**: `40/40` M1/d3 exact.
+  - M1: `107.56 tok/s` (`9.297 ms/round`).
+  - Adaptive DFly2.1 d3: `141.37 tok/s` (`13.896 ms/round`, `tau = 1.9644`, E2E `29.63 -> 79.74 tok/s`, `2.69x` vs RC1 d3).
+  - Cross-build exact match vs RC1 M1: `7/40`.
+- **Cold prefill ladder (`6/6` exact, M1 / d3 tok/s and speedup vs RC1)**:
+  - `M=64`: `746.61 / 745.72 tok/s` (`1.71x`)
+  - `M=128`: `1,147.40 / 1,134.15 tok/s` (`3.68x`)
+  - `M=256`: `1,471.03 / 1,466.67 tok/s` (`3.47x`)
+  - `M=512`: `2,051.01 / 2,047.15 tok/s` (`4.71x`)
+  - `M=1024`: `2,591.21 / 2,562.94 tok/s` (`9.42x`)
+  - `M=2048`: `2,890.71 / 2,861.55 tok/s` (`6.97x`)
+  - `10k` (`fresh40_128` long-10k): `2,087.98 / 2,054.11 tok/s` (`5.29x` M1 vs RC1 `395.01`)
+- **Matched COLD concurrency (wall E2E ONLY, M1 / d3 tok/s, ratio vs RC1)**:
+  - `c=1`: `96.73 / 92.73 tok/s` (`1/1` exact)
+  - `c=4`: `189.07 / 190.29 tok/s` (`1.43x / 1.40x`, `4/4` exact)
+  - `c=8`: `230.87 / 229.37 tok/s` (`1.56x / 1.55x`, `8/8` exact)
+  - `c=16`: `242.72 / 243.33 tok/s` (`1.89x / 1.88x`, `16/16` exact)
+  - `c=32`: `216.43 / 215.51 tok/s` (`2.54x / 2.52x`, `32/32` exact)
+  - **Disclosure**: warm `c=16` and `c=32` speed ratios vs RC1 are explicitly excluded because prefix-cache reuse differed across arms/builds (`cache_matched_all4: false`).
+- **Memory & acceptance gates**: sampled VRAM peak `95,261.0 MiB` (`0.0 MiB` post-vision delta); canonical static `5/5`, live `6/6`; long system cache (`8,225` reused tokens, `3,271.84 -> 86.46 ms` M1 / `3,345.47 -> 86.14 ms` d3), split prefill (`6,041` tokens), reordered `c=4` and preserved `fresh_0037` (`M=64`, `M=128`) all exact.
 
-### DGX Spark GB10 (`sm_121a`, Arm64, core `21a9daca`)
+### DGX Spark GB10 (`sm_121a`, Arm64, core `a49415ae`)
 
-- **Provenance**: core ID `21a9daca298110d39c959efaac2a66890aaf33823e1f3fb9da21e527df0c735e` (`21a9daca`), ARM64 binary SHA-256 `57a108401fcc7cc72777c1610e9da2e54fe28b216028bf0ea264883565176b8b` (`57a10840`); recipes `ed42f484c57b268de94ddefe9f5601219f9bda0e` (tree `7effe6562ee6c887ec80891920b1badbca58e3e8`, reconstructed from public `50f7e6aa` + `patches/recipes-spark.patch`); engine tree `2a7319eae2fc1818620746647c99707cf517172d` (`8d91a136` equivalent + patch `e372f045`).
-- **`five_domain` decode** (20 prompts, `4,513` completion / `4,493` decode tokens): M1 `11.43` (`11.432`) -> Hessian DFly2.1 adaptive d3 `15.39` (`15.387`) `tok/s` (`1.346x`, `tau = 2.0753`, `87.471 -> 134.877 ms/round`).
-  - Per-domain DFly2.1 d3 decode: `chat` `12.24`, `code` `18.61`, `long_context` `12.01`, `reasoning` `18.23`, `tools` `21.52` tok/s.
-- **Prefill (`five_domain`)**: M1 `53.1` (`53.08`) -> DFly2.1 adaptive d3 `53.8` (`53.84`) `tok/s`.
-- **Concurrency (wall e2e only)**: `B2` `14.47` (M1) vs `14.13` (adaptive d3) `tok/s` (`2/2` exact + reordered `B2` `2/2` exact); `B4` `24.97` (M1) vs `23.91` (adaptive d3) `tok/s` (`4/4` exact).
-- **Acceptance gates & parity**: static `5/5`, live `6/6`, structured `11/11`, `4,513/4,513` output IDs exact (`20/20` prompts), `B2` `2/2`, reordered `B2` `2/2`, `B4` `4/4`, adaptive prefix cache warm `3,372/3,396` vs `0` cold (`84.63x` adaptive / `84.82x` M1 TTFT speedup).
-- **Context evidence**: live `6/6` plus live KV allocations `1,211,520` (M1) / `1,144,448` (adaptive d3) covering `1,048,576` context under `--memory-limit -10G`.
-- **Spark KL (`job-142aef254b`, `fully_qualified`, FP8 KV, full FP32 K8 `lm_head`, `0 B` Engram VRAM, summary SHA-256 `58d065cbef234aff278ab554f3f4de43cbb165bd5cc0f2cdab75d34527431e55`)**: `locked20` `0.004893` mean KL (`98.0278%` top-1, `23,759/24,237`, receipt SHA-256 `433d7652231a1e4230118b01a73eaf75425079f83e70b7535c326682eb1d8f8a`); `fresh_confirm_72` `0.009953` mean KL (`96.9752%` top-1, `36,420/37,556`, receipt SHA-256 `edce54c1514c72fec89c38141c8ea801cb2314bb846fab9a47d7656604671b39`); `fresh70` sensitivity excl. `fresh0027`, `fresh0042` `0.010386` mean KL (`96.9056%` top-1, `34,323/35,419`). Prior anchor KL excluded.
+- **Provenance**: recipes commit `dae2fe11ec144663f991bbe43a49c107b93abfbd` (tree `1826b661e243d1c8942cb8bb0d8c0746b8c49a62`, reconstructed from public `50f7e6aa` + `patches/recipes-spark.patch`); core ID `a49415ae483218fcef2ceb59186b781cbea22d461e22f4d0c972d80df99be7fd` (`a49415ae`), ARM64 binary SHA-256 `57a108401fcc7cc72777c1610e9da2e54fe28b216028bf0ea264883565176b8b` (`57a10840`); engine tree `2a7319eae2fc1818620746647c99707cf517172d` (`8d91a136` equivalent + patch `e372f045`).
+- **Greedy sampling payload**: `temperature=0, top_k=1, top_p=1, seed=42`. Default-sampling parity when `top_k` is omitted is NOT claimed.
+- **`five_domain` decode (`c=1`, `20/20` finishes, `4,588/4,588` exact output tokens)**:
+  - M1: `23.245 tok/s` (`43.020 ms/round`, `2.03x` vs RC1 `11.432`, 5-domain prefill `466.47 tok/s`).
+  - Adaptive DFly2.1 d3: `33.48 tok/s` (`64.025 ms/round`, `tau = 2.1436`, accept rate `56.29%`, `1.440x` vs v1.1 M1, `2.18x` vs RC1 `15.387`, 5-domain prefill `448.64 tok/s`).
+  - Per-domain DFly2.1 d3 decode: `chat` `27.672`, `code` `41.595`, `long_context` `25.026`, `reasoning` `40.50`, `tools` `42.951` tok/s.
+  - Cross-build exact match vs RC1 M1: `1/20`.
+- **Cold prefill ladder (`12/12` exact trials, M1 / d3 tok/s by TTFT)**:
+  - `M=64`: `245.36 / 250.68 tok/s`
+  - `M=128`: `245.15 / 244.68 tok/s`
+  - `M=256`: `506.91 / 493.96 tok/s`
+  - `M=512`: `609.42 / 482.11 tok/s`
+  - `M=1024`: `568.21 / 366.84 tok/s`
+  - `M=2048`: `524.86 / 532.89 tok/s` (`~9.9x` vs RC1 `53.1 / 53.8`)
+- **Mixed-cache 8-slot concurrency (wall E2E, `61/61` exact rows, M1 / d3 tok/s)**:
+  - `c=1`: `22.09 / 27.95 tok/s` (`1/1` exact)
+  - `c=4`: `51.83 / 51.29 tok/s` (`4/4` exact)
+  - `c=8`: `71.42 / 67.35 tok/s` (`8/8` exact)
+  - `c=16`: `73.88 / 72.39 tok/s` (`16/16` exact)
+  - `c=32`: `75.49 / 73.81 tok/s` (`32/32` exact)
+  - Reordered `B2`: exact on both M1 and d3.
+- **Live FP8 KV, memory & swap (`--memory-limit -10G`)**:
+  - Live FP8 KV: `2,672,512` (`2.67M`, `21.6 GiB`) M1 / `2,653,312` (`2.65M`, `21.4 GiB`) d3; startup `12.9s` M1 / `12.4s` d3.
+  - Sampled peak memory: `111.90 GiB` M1 / `112.13 GiB` d3 (`0.0 MiB` post-vision delta).
+  - Swap & host paging (not swap-free): process VmSwap peak `8.26 MiB` (d3) / `36.39 MiB` (M1); host paging `62,790` pages in / `10,349` pages out on d3 (`127,008` in / `0` out on M1).
+- **Acceptance gates**: canonical static `5/5`, live `6/6` (M1 and d3), structured `11/11` (M1 and d3).
+- **Diagnostic disclosures**:
+  - **Earlier Spark 48-vs-40 snapshot eviction miss**: a `3,396`-token prefix hit on fresh starts reusing `3,372` tokens and long-cache `5,184` tokens was missed under prior full snapshot pressure before the 40-slot v1.1 calibration.
+  - **TF32 `18-ULP` diagnostic**: `stage3_tf32_worst_outlier_swa_s64_p0` (coord `[1, 41, 149]`, cand `0.00138092` vs ref `0.00151599`, abs err `0.00013507`, `18 ULP`) fails under the original `1-ULP` criterion; the 3-way FP32 audit and all live/KL gates passed.
+  - **KL (`job-fbd7614a5a`, FP8 KV)**: `fresh72` `0.009757` (`97.002%` top-1, `37,556` pos), `fresh70` sensitivity excl. `fresh0027`, `fresh0042` `0.010188` (`96.923%` top-1, `35,419` pos).

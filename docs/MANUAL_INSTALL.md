@@ -1,8 +1,8 @@
-# Manual setup and verification
+# Manual setup and verification (v1.1)
 
 [Serving kit](../README.md) · [Recipes](../recipes/README.md) · [Fidelity and memory](../BENCHMARKS.md)
 
-**Private staging** · Equal collaborators Lasse (@lasse_ai) and Niklas Lenz (@niklaslenz_ai)
+**v1.1 Release** · Equal collaborators Lasse (@lasse_ai) and Niklas Lenz (@niklaslenz_ai)
 
 ## 1. Check the target
 
@@ -25,14 +25,14 @@ device=0
 
 For the automated path run `./install.sh` or a [profile wrapper](../recipes/README.md). For a manual build continue below.
 
-## 2. Clone public bases and apply verified RC1 patches
+## 2. Clone public bases and apply verified v1.1 patches
 
 Read [ENGINE_PIN.json](../ENGINE_PIN.json) and [patches/install-pins.json](../patches/install-pins.json) before cloning. Both upstream repositories are public; no private GitHub access is needed. Verify the bundled patch digests first, apply the three engine patches plus the single target-architecture recipe patch, and confirm the exact `git write-tree` hashes. Never substitute an unverified branch tip.
 
 Select `recipes_patch` and `recipes_tree` for your GPU:
 
-- **RTX PRO 6000 Blackwell (`sm_120a`)**: `recipes_patch=recipes-rtx.patch`, `recipes_tree=6bc4c354af98c6bf2fc45f904bba04ec05d50b92` (reconstructs `9850b49e7136c9a49367215167d8aafaad61db1a`)
-- **DGX Spark GB10 (`sm_121a`)**: `recipes_patch=recipes-spark.patch`, `recipes_tree=7effe6562ee6c887ec80891920b1badbca58e3e8` (reconstructs `ed42f484c57b268de94ddefe9f5601219f9bda0e`)
+- **RTX PRO 6000 Blackwell (`sm_120a`)**: `recipes_patch=recipes-rtx.patch`, `recipes_tree=14486d2f7ca12f84cb12ab71682956ce4911d462` (reconstructs `f2a78e53b273c41ce19cad5f4fd56cbecbf212d0`)
+- **DGX Spark GB10 (`sm_121a`)**: `recipes_patch=recipes-spark.patch`, `recipes_tree=1826b661e243d1c8942cb8bb0d8c0746b8c49a62` (reconstructs `dae2fe11ec144663f991bbe43a49c107b93abfbd`)
 
 ```bash
 set -euo pipefail
@@ -42,9 +42,9 @@ mkdir -p "$work/cores" "$work/weights"
 # Set recipes_patch and recipes_tree for your target GPU (example below: RTX PRO 6000 sm_120a).
 # For DGX Spark sm_121a, set:
 #   recipes_patch=recipes-spark.patch
-#   recipes_tree=7effe6562ee6c887ec80891920b1badbca58e3e8
+#   recipes_tree=1826b661e243d1c8942cb8bb0d8c0746b8c49a62
 recipes_patch=recipes-rtx.patch
-recipes_tree=6bc4c354af98c6bf2fc45f904bba04ec05d50b92
+recipes_tree=14486d2f7ca12f84cb12ab71682956ce4911d462
 runtime_tree=2a7319eae2fc1818620746647c99707cf517172d
 
 recipes="$work/hyperflare-recipes"
@@ -55,7 +55,7 @@ git -C "$recipes" checkout --detach 50f7e6aa9b6c5182331c9f6e1479623bb8222491
 git -C "$recipes" apply --index "$kit/patches/$recipes_patch"
 test "$(git -C "$recipes" write-tree)" = "$recipes_tree"
 git -C "$recipes" -c user.name='Hy4.1-Flash Installer' -c user.email='hy41-installer@localhost' \
-  commit --no-gpg-sign -m 'Apply verified Hy4.1-Flash RC1 patches'
+  commit --no-gpg-sign -m 'Apply verified Hy4.1-Flash v1.1 patches'
 
 git clone https://github.com/NVIDIA/hyperflare-inference.git "$runtime"
 git -C "$runtime" checkout --detach bdf5b56842e610a28c72d32d6b3b3f5afd42b9be
@@ -64,7 +64,7 @@ git -C "$runtime" apply --index "$kit/patches/02-engine-budget.patch"
 git -C "$runtime" apply --index "$kit/patches/03-engine-lock.patch"
 test "$(git -C "$runtime" write-tree)" = "$runtime_tree"
 git -C "$runtime" -c user.name='Hy4.1-Flash Installer' -c user.email='hy41-installer@localhost' \
-  commit --no-gpg-sign -m 'Apply verified Hy4.1-Flash RC1 patches'
+  commit --no-gpg-sign -m 'Apply verified Hy4.1-Flash v1.1 patches'
 
 test -f "$recipes/hyperflare_recipes/recipes/hy41_flash/recipe.py"
 grep -q HY_V4_ARGUMENT_TAGS "$runtime/ignition/preparation/runtime_core_pb2.py"
@@ -109,7 +109,7 @@ Hyperflare resolves whatever shard names `model.safetensors.index.json` lists. W
 
 `check_checkpoint.py` validates the configuration, indexed files, vision keys, Engram layers and drafter format. With `--verify-checksums` (enabled by default in `install.sh`; pass `--skip-checksums` to omit hashing on repeat runs), it streams SHA-256 verification for every entry in `SHA256SUMS.txt` when present (add `--require-sha256sums` to require it) and always verifies the exact byte size and SHA-256 digest of all four pinned upstream Engram shards recorded in [ENGINE_PIN.json](../ENGINE_PIN.json).
 
-**Alternate drafters** use the same Candidate B backbone and vision weights with matching DFly2.1 layers. To use `--drafter fp8` or `--drafter bf16`, place the complete corresponding consolidated snapshot in `$work/weights/fp8` or `$work/weights/bf16`. The installer validates those local tensors and checks the four pinned Engram shards unless `--skip-checksums` is set. The default HF package supplies only DFly6. To disable drafting on that package, use `--drafter off`.
+**Alternate drafters** use the same Candidate B backbone and vision weights with matching DFly2.1 layers. To use `--drafter fp8` or `--drafter bf16`, place the complete corresponding consolidated snapshot in `$work/weights/fp8` or `$work/weights/bf16`. The installer validates those local tensors and checks the four pinned Engram shards unless `--skip-checksums` is set. The default HF package supplies only DFly6. To disable drafting on that package, use `--drafter off` (or pass `--mtp-draft-tokens 0` to `flare run` on a DFly2.1-exported core for plain M1 decode).
 
 ## 5. Export the core
 
@@ -128,11 +128,13 @@ core=$(sed -n 's/^.*Exported cache entry:[[:space:]]*//p' "$work/export.log" | t
 test -n "$core" && test -e "$core" || exit 1
 ```
 
-The recipe includes SigLIP2 by default. Adaptive DFly2.1 uses `confidence_head_with_lc`. Add `--two-stage-lm-head` for the optional TP1 shortlist. For plain decode replace both speculative options with `--no-mtp` and omit the draft flag at launch. Export prepares the native 1,048,576-token context and adaptive verification policy directly inside the core. At serve time, `install.sh` defaults to `--kv-cache-limit memory` on RTX PRO 6000 and `--kv-cache-limit auto` on DGX Spark (or maps an explicit `--context N` to `--kv-cache-limit N` when `--kv-cache-limit` is unset), and never passes `--context` or `--mtp-adaptive-verification` to `flare run`.
+The recipe includes SigLIP2 by default. Adaptive DFly2.1 uses `confidence_head_with_lc`. Add `--two-stage-lm-head` for the optional TP1 shortlist. For plain decode replace both speculative options with `--no-mtp` (or pass `--mtp-draft-tokens 0` at `flare run` on a DFly2.1-exported core). Export prepares the native 1,048,576-token context and adaptive verification policy directly inside the core. At serve time, `install.sh` defaults to `--kv-cache-limit memory` on RTX PRO 6000 and `--kv-cache-limit auto` on DGX Spark (or maps an explicit `--context N` to `--kv-cache-limit N` when `--kv-cache-limit` is unset), and never passes `--context` or `--mtp-adaptive-verification` to `flare run`.
 
 ## 6. Serve and smoke test
 
-On **RTX PRO 6000 Blackwell** (no artificial `--memory-limit` cap):
+Both platforms use `--gpus 0 --embedding-table-storage disk --mtp-draft-tokens 3` (use `--mtp-draft-tokens 0` for plain M1 decode on the same DFly2.1 core).
+
+On **RTX PRO 6000 Blackwell** (no artificial `--memory-limit` cap, adds isolated `--prefix-cache-disk`):
 
 ```bash
 "$flare" run "$core" --config "$config" --gpus "$device" \
@@ -141,7 +143,7 @@ On **RTX PRO 6000 Blackwell** (no artificial `--memory-limit` cap):
   --mtp-draft-tokens 3
 ```
 
-On **DGX Spark GB10** (121 GiB UMA), use the exact verified RC1 flags (`--embedding-table-storage disk --embedding-table-cache-size 512M --kv-cache-limit auto --memory-limit -10G --mtp-draft-tokens 3`, plus `--prefix-cache-disk "$work/prefix_cache"`). Omit both `--context` and `--mtp-adaptive-verification` because the prepared core already provides both:
+On **DGX Spark GB10** (121 GiB UMA), use the exact verified v1.1 flags (`--gpus 0 --embedding-table-storage disk --embedding-table-cache-size 512M --memory-limit -10G --kv-cache-limit auto --mtp-draft-tokens 3`, plus `--prefix-cache-disk "$work/prefix_cache"`). Explicitly omit `--context` and `--mtp-adaptive-verification` because the prepared core already provides both:
 
 ```bash
 "$flare" run "$core" --config "$config" --gpus "$device" \
@@ -151,17 +153,17 @@ On **DGX Spark GB10** (121 GiB UMA), use the exact verified RC1 flags (`--embedd
   --memory-limit -10G --mtp-draft-tokens 3
 ```
 
-Why `-10G` on DGX Spark: explicit `-10G` headroom qualifies full `1,048,576` (1M) context with `1,211,520` FP8 KV tokens (`9.85 GiB`, M1) and `1,144,448` FP8 KV tokens (`9.31 GiB`, adaptive d3), while keeping five-domain peak process swap bounded (`1,058.84 MiB` M1 / `1,771.68 MiB` adaptive d3; sampled system memory `112.07 GiB` M1 / `111.46 GiB` adaptive d3). A tighter `-12G` diagnostic reserve yielded only `917,504` FP8 KV tokens (`< 1,048,576`), below the 1M context target.
+Why `-10G` on DGX Spark: explicit `-10G` headroom qualifies `2,672,512` (`2.67M`, `21.6 GiB`, M1) and `2,653,312` (`2.65M`, `21.4 GiB`, d3) FP8 KV tokens covering the `1,048,576` context, with `12.9s` M1 / `12.4s` d3 startup, `111.90 GiB` M1 / `112.13 GiB` d3 sampled peak memory (`0.0 MiB` post-vision delta), and low process VmSwap peaks (`8.26 MiB` d3 / `36.39 MiB` M1; host paging `62,790` pages in / `10,349` pages out on d3 and `127,008` in / `0` out on M1).
 
 Optionally pass `--prefix-cache-memory 16G` on discrete-GPU hosts to add a host-RAM warm prefix cache tier, or omit `--prefix-cache-disk` (pass `--prefix-cache-disk off` to `install.sh`) if you want to disable disk prefix caching.
 
-Use the exported cache entry for `flare run`. Keep the server running. In another shell at the kit root, inspect the model ID and send a short prompt.
+Use the exported cache entry for `flare run`. Keep the server running. In another shell at the kit root, inspect the model ID and send a deterministic greedy smoke prompt (`temperature=0, top_k=1, top_p=1`; `seed=0` on RTX or `seed=42` on Spark; do not assume default-sampling parity when `top_k` is omitted):
 
 ```bash
 curl -fsS http://127.0.0.1:8000/v1/models
 curl -fsS http://127.0.0.1:8000/v1/chat/completions \
   -H 'Content-Type: application/json' \
-  -d '{"model":"Hy4.1-Flash","messages":[{"role":"user","content":"Reply with OK."}],"reasoning_effort":"no_think","max_tokens":32}'
+  -d '{"model":"Hy4.1-Flash","messages":[{"role":"user","content":"Reply with OK."}],"reasoning_effort":"no_think","temperature":0,"top_k":1,"top_p":1,"seed":0,"max_tokens":32}'
 ```
 
 ### Agentic coding harnesses and tool-calling smoke tests
@@ -181,6 +183,10 @@ curl -fsS http://127.0.0.1:8000/v1/chat/completions \
   -d '{
     "model": "Hy4.1-Flash",
     "reasoning_effort": "no_think",
+    "temperature": 0,
+    "top_k": 1,
+    "top_p": 1,
+    "seed": 0,
     "max_tokens": 256,
     "messages": [{"role": "user", "content": "Read src/main.rs lines 1 to 20."}],
     "tools": [{
@@ -211,6 +217,10 @@ curl -fsS http://127.0.0.1:8000/v1/chat/completions \
   -d '{
     "model": "Hy4.1-Flash",
     "reasoning_effort": "high",
+    "temperature": 0,
+    "top_k": 1,
+    "top_p": 1,
+    "seed": 0,
     "max_tokens": 2048,
     "messages": [{"role": "user", "content": "Inspect Cargo.toml before proposing edits."}],
     "tools": [{
@@ -243,4 +253,4 @@ verify=(uvx --from git+https://github.com/aktor-lab/aktor-verify@v0.1.6 aktor-ve
 "${verify[@]}" --check receipt.json
 ```
 
-Use the emitted receipt path if it differs. Exit 0 means the configured checks passed. Exit 1 indicates a tool error, 2 a sanity failure and 3 a result below a configured range. This staging manifest has no speed thresholds. Keep the original `receipt.json` and `receipt.png` together and report the separate [qualification results](../BENCHMARKS.md).
+Use the emitted receipt path if it differs. Exit 0 means the configured checks passed. Exit 1 indicates a tool error, 2 a sanity failure and 3 a result below a configured range. Keep the original `receipt.json` and `receipt.png` together and report the separate [qualification results](../BENCHMARKS.md).

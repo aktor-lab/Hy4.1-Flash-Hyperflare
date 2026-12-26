@@ -19,6 +19,8 @@
   "adaptive": true,
   "policy": "confidence_head_with_lc",
   "export_args": [
+    "--gpus",
+    "0",
     "--kv-cache-dtype",
     "fp8",
     "--engram-storage",
@@ -29,6 +31,8 @@
     "3"
   ],
   "run_args": [
+    "--gpus",
+    "0",
     "--embedding-table-storage",
     "disk",
     "--kv-cache-limit",

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Hy4.1-Flash staging kit by Lasse (@lasse_ai) and Niklas Lenz (@niklaslenz_ai).
+# Hy4.1-Flash Hyperflare v1.1 kit by Lasse (@lasse_ai) and Niklas Lenz (@niklaslenz_ai).
 set -euo pipefail
 
 usage() {
@@ -179,7 +179,7 @@ else
   fi
 fi
 
-printf 'STAGING | %s | device %s | drafter %s | context %s | kv-cache-limit %s\n' \
+printf 'Hy4.1-Flash v1.1 | %s | device %s | drafter %s | context %s | kv-cache-limit %s\n' \
   "$gpu" "$device" "$drafter" "$context" "$kv_cache_limit"
 printf 'Prefix cache disk: %s | Memory limit: %s%s%s\n' \
   "$prefix_cache_disk" "${memory:-auto (no cap)}" \
@@ -301,14 +301,14 @@ if ((dry)); then
   show git -C "$recipes" checkout --detach "$recipes_base"
   show git -C "$recipes" apply --index "$root/patches/$recipes_patch"
   show git -C "$recipes" write-tree
-  show git -C "$recipes" -c user.name='Hy4.1-Flash Installer' -c user.email='hy41-installer@localhost' commit --no-gpg-sign -m 'Apply verified Hy4.1-Flash RC1 patches'
+  show git -C "$recipes" -c user.name='Hy4.1-Flash Installer' -c user.email='hy41-installer@localhost' commit --no-gpg-sign -m 'Apply verified Hy4.1-Flash v1.1 patches'
   show "${clone_runtime[@]}"
   show git -C "$runtime" checkout --detach "$runtime_base"
   for patch in "${engine_patches[@]}"; do
     show git -C "$runtime" apply --index "$root/patches/$patch"
   done
   show git -C "$runtime" write-tree
-  show git -C "$runtime" -c user.name='Hy4.1-Flash Installer' -c user.email='hy41-installer@localhost' commit --no-gpg-sign -m 'Apply verified Hy4.1-Flash RC1 patches'
+  show git -C "$runtime" -c user.name='Hy4.1-Flash Installer' -c user.email='hy41-installer@localhost' commit --no-gpg-sign -m 'Apply verified Hy4.1-Flash v1.1 patches'
   show "${sync_env[@]}"
   show "${install_recipes[@]}"
   show "${build[@]}"
@@ -344,7 +344,7 @@ if [[ ! -e $recipes ]]; then
   [[ $got_recipes_tree == "$recipes_tree" ]] ||
     fail "Recipes write-tree mismatch: expected $recipes_tree, got $got_recipes_tree"
   git -C "$recipes" -c user.name='Hy4.1-Flash Installer' -c user.email='hy41-installer@localhost' \
-    commit --no-gpg-sign -m 'Apply verified Hy4.1-Flash RC1 patches'
+    commit --no-gpg-sign -m 'Apply verified Hy4.1-Flash v1.1 patches'
 fi
 if [[ ! -e $runtime ]]; then
   for i in 0 1 2; do
@@ -359,7 +359,7 @@ if [[ ! -e $runtime ]]; then
   [[ $got_runtime_tree == "$runtime_tree" ]] ||
     fail "Runtime write-tree mismatch: expected $runtime_tree, got $got_runtime_tree"
   git -C "$runtime" -c user.name='Hy4.1-Flash Installer' -c user.email='hy41-installer@localhost' \
-    commit --no-gpg-sign -m 'Apply verified Hy4.1-Flash RC1 patches'
+    commit --no-gpg-sign -m 'Apply verified Hy4.1-Flash v1.1 patches'
 fi
 actual_recipes_tree=$(git -C "$recipes" rev-parse 'HEAD^{tree}')
 [[ $actual_recipes_tree == "$recipes_tree" ]] ||

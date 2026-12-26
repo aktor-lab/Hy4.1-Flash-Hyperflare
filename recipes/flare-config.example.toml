@@ -1,17 +1,18 @@
-# Runtime settings for both TP1 profiles. Pass --config to flare run.
+# Runtime settings for both TP1 profiles (Hy4.1-Flash v1.1). Pass --config to flare run.
 # Export the core first with SigLIP2 enabled, HY_V4_ARGUMENT_TAGS (wire-11)
-# and --kv-cache-dtype fp8 --engram-storage disk --speculative-method dfly21
+# and --gpus 0 --kv-cache-dtype fp8 --engram-storage disk --speculative-method dfly21
 # --mtp-draft-tokens 3. Keep the default adaptive confidence_head_with_lc.
 # Context (1,048,576), FP8 KV dtype, vision, tool parser, and adaptive DFly2.1
 # verification are inherited directly from the exported core (omit --context
 # and --mtp-adaptive-verification on flare run).
+# Pass --mtp-draft-tokens 0 instead of 3 on flare run for plain M1 decode.
 #
-# Verified CLI equivalents:
+# Verified v1.1 CLI equivalents:
 #   RTX PRO 6000 (96 GiB GDDR7):
-#     --embedding-table-storage disk --kv-cache-limit memory
+#     --gpus 0 --embedding-table-storage disk --kv-cache-limit memory
 #     --prefix-cache-disk ./.hy41-flash/prefix_cache --mtp-draft-tokens 3
 #   DGX Spark GB10 (121 GiB UMA):
-#     --embedding-table-storage disk --embedding-table-cache-size 512M
+#     --gpus 0 --embedding-table-storage disk --embedding-table-cache-size 512M
 #     --kv-cache-limit auto --prefix-cache-disk ./.hy41-flash/prefix_cache
 #     --memory-limit -10G --mtp-draft-tokens 3
 
@@ -31,8 +32,7 @@ prefix_cache = "./.hy41-flash/prefix_cache"
 # Spark default is "auto" (RTX PRO 6000 passes --kv-cache-limit memory on the CLI).
 kv_cache_limit = "auto"
 # On DGX Spark GB10 (121 GiB UMA), use --memory-limit -10G for full 1M context
-# (1,211,520 M1 / 1,144,448 adaptive FP8 KV tokens covering 1,048,576).
-# Tighter reserves can reduce KV capacity below 1M tokens.
+# (2,672,512 M1 / 2,653,312 d3 FP8 KV tokens covering 1,048,576).
 # reserve = "10G"
 
 # Optional host-RAM warm prefix cache tier for discrete-GPU hosts (e.g. RTX PRO 6000).
