@@ -1,7 +1,7 @@
 {
   "schema": "hy41-flash-hyperflare-pin/1",
-  "release_version": "v1.2",
-  "release_status": "v1.2",
+  "release_version": "v1.3",
+  "release_status": "v1.3",
   "target_repo": "https://github.com/aktor-lab/Hy4.1-Flash-Hyperflare",
   "model_title": "Hy4.1-Flash",
   "authors": [
@@ -104,18 +104,18 @@
     "repo": "https://github.com/local-inference-lab/hyperflare-blackwell-recipes.git",
     "base_commit": "50f7e6aa9b6c5182331c9f6e1479623bb8222491",
     "patches_manifest": "patches/install-pins.json",
-    "install_pins_sha256": "e3049662bca912f856c3e61c373bdef725ee46fe9bc84c1e595ea33bbdb01f1b",
+    "install_pins_sha256": "09d783f7be9ba54d74d370b7c0dd664f3776c46e55dc0f5c72d379a1c7603886",
     "sm120a": {
       "patch": "recipes-rtx.patch",
-      "patch_sha256": "caa720e5727b15109ec7a32265156cde674ec7f040b3104baf6673ede5ca8d3d",
-      "reconstructed_commit": "435502ea56abd1ce060826b04ee01e17d9963b1d",
-      "tree": "adc2cdb275ecbf1c7ffd86c5951e77330f0ca2ac"
+      "patch_sha256": "eb2060d78594c1b20ca95a00a5802614710f53b2f3db6bdfef3011e56299f90b",
+      "reconstructed_commit": "ea2b841d3071dff94b12c6b4e96a430f7b6323b7",
+      "tree": "4a951d01c2cf730e6fe43c57fbf313f2652281f6"
     },
     "sm121a": {
       "patch": "recipes-spark.patch",
-      "patch_sha256": "a6ca9cbc71851779129f2ac49d41736f2f1d8a7208f286b6f4a5cbc6b46f3e22",
-      "reconstructed_commit": "dae2fe11ec144663f991bbe43a49c107b93abfbd",
-      "tree": "1826b661e243d1c8942cb8bb0d8c0746b8c49a62"
+      "patch_sha256": "773877b6b128b97d4c73e614371f2bcd94ca9015dfcbd8a894d894395eccc5d1",
+      "reconstructed_commit": "718bce80cbbf46d25aa7e65fabf1f45e898a94b1",
+      "tree": "59c66081573d197030f31e04f5be3c9e3539ccd3"
     }
   },
   "runtime": {
@@ -263,18 +263,20 @@
       },
       "hyperflare": {
         "fp8_kv": {
-          "candidate": 0.009719,
-          "top1_pct": 96.837,
-          "delta_vs_v11_kl": 0.0,
-          "delta_vs_v11_ci95": [
-            -0.000004,
-            0.000004
+          "candidate": 0.009742,
+          "top1_pct": 96.879,
+          "delta_vs_v12_kl": 0.000023,
+          "delta_vs_v12_ci95": [
+            -0.0002,
+            0.000231
           ],
-          "delta_vs_rc1_kl": -0.000037,
+          "delta_vs_rc1_kl": -0.000014,
           "delta_vs_rc1_ci95": [
-            -0.000277,
-            0.000194
+            -0.000274,
+            0.000201
           ],
+          "v12_candidate": 0.009719,
+          "v12_top1_pct": 96.837,
           "v11_candidate": 0.009718,
           "rc1_candidate": 0.009756,
           "rc1_top1_pct": 96.893
@@ -293,18 +295,20 @@
           "fresh0042"
         ],
         "hyperflare_fp8_kv": {
-          "candidate": 0.010137,
-          "top1_pct": 96.745,
-          "delta_vs_v11_kl": 0.0,
-          "delta_vs_v11_ci95": [
-            -0.000004,
-            0.000004
+          "candidate": 0.01017,
+          "top1_pct": 96.807,
+          "delta_vs_v12_kl": 0.000033,
+          "delta_vs_v12_ci95": [
+            -0.000203,
+            0.000257
           ],
-          "delta_vs_rc1_kl": -0.000046,
+          "delta_vs_rc1_kl": -0.000013,
           "delta_vs_rc1_ci95": [
-            -0.000293,
-            0.0002
+            -0.000281,
+            0.00022
           ],
+          "v12_candidate": 0.010137,
+          "v12_top1_pct": 96.745,
           "v11_candidate": 0.010136,
           "rc1_candidate": 0.010183,
           "rc1_top1_pct": 96.812
@@ -312,20 +316,17 @@
       },
       "spark_sm121a_kl": {
         "status": "passed",
-        "job_id": "job-fbd7614a5a",
         "prior_anchor_4_07_excluded": true,
         "kv_cache_dtype": "fp8",
         "fresh_confirm_72": {
           "items": 72,
           "positions": 37556,
-          "mean_kl": 0.009757,
-          "top1_pct": 97.002,
-          "top1_matches": 36430,
-          "delta_vs_rc1_kl": -0.000195,
-          "delta_vs_rc1_ci95": [
-            -0.000648,
-            0.00013
-          ],
+          "mean_kl": 0.009862,
+          "top1_pct": 96.903,
+          "delta_vs_v11_kl": 0.000105,
+          "delta_vs_rc1_kl": -0.00009,
+          "v11_mean_kl": 0.009757,
+          "v11_top1_pct": 97.002,
           "rc1_mean_kl": 0.009953,
           "rc1_top1_pct": 96.975
         },
@@ -336,14 +337,12 @@
             "fresh0027",
             "fresh0042"
           ],
-          "mean_kl": 0.010188,
-          "top1_pct": 96.923,
-          "top1_matches": 34329,
-          "delta_vs_rc1_kl": -0.000198,
-          "delta_vs_rc1_ci95": [
-            -0.00066,
-            0.00015
-          ],
+          "mean_kl": 0.010272,
+          "top1_pct": 96.827,
+          "delta_vs_v11_kl": 0.000084,
+          "delta_vs_rc1_kl": -0.000113,
+          "v11_mean_kl": 0.010188,
+          "v11_top1_pct": 96.923,
           "rc1_mean_kl": 0.010386,
           "rc1_top1_pct": 96.906
         }
@@ -399,6 +398,12 @@
       "host_delta_pswpout_m1": 0,
       "host_delta_pswpin_d3": 62790,
       "host_delta_pswpout_d3": 10349,
+      "v13_device_bytes_delta_mib": -424.32,
+      "v13_peak_mem_gib_m1": 112.218,
+      "v13_peak_mem_gib_d3": 112.183,
+      "v13_vmswap_mib_m1": 0.0,
+      "v13_vmswap_mib_d3": 0.0,
+      "v13_host_delta_pswpout": 0,
       "snapshot_slots": 40,
       "live_concurrency": 8
     }
@@ -416,35 +421,38 @@
         "top_p": 1.0,
         "seed": 0
       },
-      "ms_per_round": 13.515,
-      "tau": 2.102,
-      "tokens_per_second": 155.29,
-      "e2e_tokens_per_second": 108.68,
-      "speedup_d3_vs_m1": 1.364,
-      "speedup_d3_vs_v11_decode": 1.105,
-      "speedup_d3_vs_v11_e2e": 1.098,
-      "concurrency": 255.13,
-      "prefill_tokens_per_second": 4143.46,
+      "ms_per_round": 12.83,
+      "tau": 2.0572,
+      "accept_rate": 0.5181,
+      "tokens_per_second": 160.1,
+      "e2e_tokens_per_second": 118.75,
+      "speedup_d3_vs_m1": 1.306,
+      "speedup_d3_vs_v12_decode": 1.0368,
+      "speedup_m1_vs_v12_decode": 1.0817,
+      "concurrency": 288.16,
+      "prefill_tokens_per_second": 5862.31,
       "plain_m1": {
-        "ms_per_round": 8.785,
+        "ms_per_round": 8.16,
         "tau": 1.0,
-        "tokens_per_second": 113.82,
-        "e2e_tokens_per_second": 86.73,
-        "concurrency_c16_cold_wall_e2e": 258.44,
-        "prefill_m2048_cold_tokens_per_second": 4180.49
+        "tokens_per_second": 122.55,
+        "e2e_tokens_per_second": 97.19,
+        "concurrency_c16_cold_wall_e2e": 288.09,
+        "prefill_m2048_cold_tokens_per_second": 5979.34
       },
       "fresh40_256": {
         "exact_prompts": "40/40",
-        "exact_token_ids": "9476/9476",
-        "m1_decode_tok_s": 113.82,
-        "m1_ms_per_round": 8.785,
-        "m1_e2e_tok_s": 86.73,
-        "d3_decode_tok_s": 155.29,
-        "d3_ms_per_round": 13.515,
-        "d3_tau": 2.102,
-        "d3_e2e_tok_s": 108.68,
-        "long10k_prefill_m1_tok_s": 2210.66,
-        "long10k_prefill_d3_tok_s": 2223.4
+        "exact_token_ids": "9390/9390",
+        "m1_decode_tok_s": 122.55,
+        "m1_ms_per_round": 8.16,
+        "m1_e2e_tok_s": 97.19,
+        "d3_decode_tok_s": 160.1,
+        "d3_ms_per_round": 12.83,
+        "d3_tau": 2.0572,
+        "d3_e2e_tok_s": 118.75,
+        "five_domain_prefill_m1_tok_s": 2553.5,
+        "five_domain_prefill_d3_tok_s": 2511.3,
+        "long10k_prefill_m1_tok_s": 2814.1,
+        "long10k_prefill_d3_tok_s": 2795.0
       },
       "disjoint30_128": {
         "exact_prompts": "30/30",
@@ -494,9 +502,10 @@
           "speedup_m1_vs_v11_x": 1.225
         },
         "m512": {
-          "m1": 2610.31,
-          "d3": 2586.25,
-          "speedup_m1_vs_v11_x": 1.273
+          "m1": 3613.58,
+          "d3": 3560.64,
+          "delta_m1_vs_v12_pct": 58.8,
+          "delta_d3_vs_v12_pct": 58.58
         },
         "m1024": {
           "m1": 2622.74,
@@ -504,15 +513,14 @@
           "speedup_m1_vs_v11_x": 1.012
         },
         "m2048": {
-          "m1": 4180.49,
-          "d3": 4143.46,
-          "speedup_m1_vs_v11_x": 1.446,
-          "speedup_d3_vs_v11_x": 1.448
+          "m1": 5979.34,
+          "d3": 5862.31,
+          "delta_m1_vs_v12_pct": 50.53,
+          "delta_d3_vs_v12_pct": 49.27
         },
         "long10k": {
-          "m1": 2210.66,
-          "d3": 2223.4,
-          "speedup_m1_vs_v11_x": 1.059
+          "m1": 2814.1,
+          "d3": 2795.0
         }
       },
       "concurrency_cold_wall_e2e": {
@@ -523,24 +531,20 @@
           "exact": "1/1"
         },
         "c4": {
-          "m1": 203.95,
-          "d3": 204.76,
-          "speedup_m1_vs_v11_x": 1.079,
-          "speedup_d3_vs_v11_x": 1.076,
+          "m1": 218.65,
+          "d3": 213.5,
           "exact": "4/4"
         },
         "c8": {
-          "m1": 242.61,
-          "d3": 239.82,
-          "speedup_m1_vs_v11_x": 1.051,
-          "speedup_d3_vs_v11_x": 1.046,
+          "m1": 260.14,
+          "d3": 260.94,
           "exact": "8/8"
         },
         "c16": {
-          "m1": 258.44,
-          "d3": 255.13,
-          "speedup_m1_vs_v11_x": 1.065,
-          "speedup_d3_vs_v11_x": 1.048,
+          "m1": 288.09,
+          "d3": 288.16,
+          "delta_m1_vs_v12_pct": 12.63,
+          "delta_d3_vs_v12_pct": 14.34,
           "exact": "16/16"
         },
         "c32": {
@@ -562,10 +566,10 @@
         "cross_export_greedy3_exact": "3/3"
       },
       "provenance": {
-        "recipes_commit": "435502ea56abd1ce060826b04ee01e17d9963b1d",
-        "recipes_tree": "adc2cdb275ecbf1c7ffd86c5951e77330f0ca2ac",
-        "hy41_fast_ops_cu_sha256": "778f0fd7c61db51ec3d3b16085ebc1153d3c561e5a0d6374af12535f8870a106",
-        "unified_core_sha256": "656db0c9b8ce732bf5c4e858ac2220f9e56856b8902872082356154a9024e9d6",
+        "recipes_commit": "ea2b841d3071dff94b12c6b4e96a430f7b6323b7",
+        "recipes_tree": "4a951d01c2cf730e6fe43c57fbf313f2652281f6",
+        "hy41_fast_ops_cu_sha256": "f25c6ad4ac1e128057e70566918b3b0783376da447acb550f6cda1a2a89f632a",
+        "unified_core_sha256": "c88c09591e003b6e20f5475d6c9e53d7c890da6d46ceaca4113015b78ba55fbf",
         "engine_commit_equiv": "8d91a136f35252190192999372e5174f2381391b",
         "structured_budget_patch_sha256": "e372f04524f97bd0e2a7a670e31d47fc572bf0add55a9bb7f7f13099b7d842aa",
         "engine_tree": "2a7319eae2fc1818620746647c99707cf517172d"
@@ -678,19 +682,37 @@
         "b2_reordered_exact": true,
         "context_evidence": "live 6/6 + live KV allocations 2,672,512 (M1, 21.6 GiB) / 2,653,312 (d3, 21.4 GiB) covering 1,048,576"
       },
+      "v13_paired_dec28_vs_v11": {
+        "m1_decode_speedup_x": 1.02,
+        "d3_decode_speedup_x": 1.015,
+        "d3_ms_per_round_delta_pct": -3.75,
+        "five_domain_prefill_m1_speedup_x": 1.577,
+        "five_domain_prefill_d3_speedup_x": 1.722,
+        "m2048_prefill_m1_speedup_x": 1.677,
+        "m2048_prefill_d3_speedup_x": 1.689,
+        "c16_m1_speedup_x": 1.026,
+        "c16_d3_speedup_x": 1.024,
+        "device_bytes_delta_mib": -424.32,
+        "vmswap_mib": 0.0,
+        "control_variance_detected": true,
+        "host_sw_power_capping_us": 10160536235
+      },
       "provenance": {
-        "core_id": "a49415ae483218fcef2ceb59186b781cbea22d461e22f4d0c972d80df99be7fd",
+        "core_id": "c6d496821d5884443f4c63ed3b6404fc8856a276017449e1dbb3ef6facdb7091",
+        "v11_baseline_core_id": "a49415ae483218fcef2ceb59186b781cbea22d461e22f4d0c972d80df99be7fd",
         "arm64_binary_sha256": "57a108401fcc7cc72777c1610e9da2e54fe28b216028bf0ea264883565176b8b",
-        "recipes_commit": "dae2fe11ec144663f991bbe43a49c107b93abfbd",
-        "recipes_tree": "1826b661e243d1c8942cb8bb0d8c0746b8c49a62",
+        "recipes_commit": "718bce80cbbf46d25aa7e65fabf1f45e898a94b1",
+        "recipes_tree": "59c66081573d197030f31e04f5be3c9e3539ccd3",
         "engine_commit_equiv": "8d91a136f35252190192999372e5174f2381391b",
         "structured_budget_patch_sha256": "e372f04524f97bd0e2a7a670e31d47fc572bf0add55a9bb7f7f13099b7d842aa",
         "engine_tree": "2a7319eae2fc1818620746647c99707cf517172d",
         "kl_job_id": "job-fbd7614a5a",
         "live_job_id": "job-42e00bd5b4",
         "export_job_id": "job-d51ec14cdb",
-        "kl_fresh72_fp8": 0.009757,
-        "kl_fresh70_sensitivity_fp8": 0.010188
+        "kl_fresh72_fp8": 0.009862,
+        "kl_fresh70_sensitivity_fp8": 0.010272,
+        "v11_kl_fresh72_fp8": 0.009757,
+        "v11_kl_fresh70_sensitivity_fp8": 0.010188
       }
     }
   }

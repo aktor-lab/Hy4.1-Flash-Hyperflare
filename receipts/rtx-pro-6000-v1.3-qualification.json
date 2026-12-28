@@ -1,0 +1,185 @@
+{
+  "schema": "hy41-flash-rtx-pro-6000-qualification/3",
+  "release_version": "v1.3",
+  "hardware": "NVIDIA RTX PRO 6000 Blackwell Workstation Edition (sm_120a, 188 SMs, 96 GiB GDDR7, TP1)",
+  "provenance": {
+    "reconstruction": "50f7e6aa9b6c5182331c9f6e1479623bb8222491 + patches/recipes-rtx.patch (sha256 eb2060d78594c1b20ca95a00a5802614710f53b2f3db6bdfef3011e56299f90b)",
+    "reconstructed_commit": "ea2b841d3071dff94b12c6b4e96a430f7b6323b7",
+    "tree_sha": "4a951d01c2cf730e6fe43c57fbf313f2652281f6",
+    "hy41_fast_ops_cu_sha256": "f25c6ad4ac1e128057e70566918b3b0783376da447acb550f6cda1a2a89f632a",
+    "unified_core_sha256": "c88c09591e003b6e20f5475d6c9e53d7c890da6d46ceaca4113015b78ba55fbf",
+    "runtime_so_sha256": {
+      "libhy41_fast_ops.so": "3fb03d229575032f0eb881023feb911ae359cfabb52eda54c5163814e8626c5b",
+      "libhy41_exl3_moe.so": "3ab144eb269c856a58b9ee92f7e23dbbc9925adb28a748768a4ca1c5f1c30f07",
+      "libmuse_glimmer_kernels.so": "cc83bec3f92709bc41838b9b707313993d736a56231f99bedb9e190c32a75d42"
+    },
+    "sm120a_kernels_compiled": 477,
+    "sm120a_register_spills": 0,
+    "cpu_pytest": "133 passed, 0 failed, 82 skipped",
+    "static_acceptance": "5/5 PASS"
+  },
+  "scope_disclosure": {
+    "verified_directly_on_ea2b841d": [
+      "sm_120a_zero_spill_build_477_kernels",
+      "cpu_pytest_133_passed",
+      "fresh40_256_m1_d3_40_of_40_9390_of_9390_ids",
+      "cold_prefill_m512_m2048_five_domain_long10k_m1_d3",
+      "cold_concurrency_c4_c8_c16_m1_d3_exact",
+      "fresh_confirm_72_and_fresh70_fp8_kv_kl",
+      "loo_ablation_b13_sd14_layout_nn_mqa16_d7_sigmoid",
+      "recipe_acceptance_static_5_of_5",
+      "clean_patch_apply_tree_4a951d01"
+    ],
+    "carried_over_from_v12_not_rerun_on_ea2b841d": [
+      "disjoint30_128",
+      "cold_concurrency_c1_and_c32",
+      "warm_prefill_512_2048_8192",
+      "recipe_acceptance_live_6_of_6",
+      "export_b_cross_export_greedy3"
+    ],
+    "sanitizer_scope": "Isolated compute-sanitizer verification ran on sm_121a only for v1.2 WAR fix; no direct RTX sanitizer execution is claimed."
+  },
+  "key_changes_vs_v12": [
+    "Stacked WAR-hardened M=1 fused megakernels (B13) on sm121_v8 prehad K6 GEMV (-10,584 launches per 64 tokens, -5.06% GPU time)",
+    "Reverted dp4a_4b to FP32 static_cast on multi-token MoE tiled4 (+3.70% standalone WT1, -8.34 ms live D3) and stage2_k5_ks2 (-1.69 ms M1)",
+    "Folded zero-memset parallel pivot paged_index_topk511 (+80.98% / 4.98x standalone WT2, bit-exact)",
+    "Folded cp.async double-buffered dynamic-SMEM SWA-512 h32 attention (+7.52% standalone WT4, -1.76 ms M=2048)",
+    "Defaulted EXL3 dense prefill to zero-transpose bf16_kn layout=nn (-8.82 ms vs tn) and indexed BF16 attention to mqa16_bf16 (-7.71 ms vs h32)",
+    "Pinned lm_head and DFly2.1 linears to prefill_dequant_mode=off, lifted Routed MoE V5 moe_cap=2048 and min_m=33, fixing c=8 exact greedy parity (6/8 -> 8/8)",
+    "Added 7 fused DFly2.1 ops with direct torch.sigmoid confidence (tau 2.021 -> 2.057) and gated c>=4 speculation via speculative_token_capacity=4 (SD-14)"
+  ],
+  "sampling_payload": {
+    "temperature": 0.0,
+    "top_k": 1,
+    "top_p": 1.0,
+    "seed": 0
+  },
+  "fresh40_256": {
+    "exact_prompts": "40/40",
+    "exact_token_ids": "9390/9390",
+    "m1_decode_tok_s": 122.55,
+    "m1_ms_per_round": 8.16,
+    "m1_e2e_tok_s": 97.19,
+    "m1_delta_vs_v12_pct": 8.17,
+    "d3_decode_tok_s": 160.1,
+    "d3_ms_per_round": 12.83,
+    "d3_tau": 2.0572,
+    "d3_accept_rate_pct": 51.81,
+    "d3_e2e_tok_s": 118.75,
+    "d3_delta_vs_v12_pct": 3.68,
+    "d3_ms_per_round_delta_vs_v12_pct": -5.29,
+    "five_domain_prefill_m1_tok_s": 2553.5,
+    "five_domain_prefill_d3_tok_s": 2511.3,
+    "long10k_prefill_m1_tok_s": 2814.1,
+    "long10k_prefill_d3_tok_s": 2795.0
+  },
+  "cold_prefill_tok_s": {
+    "m512": {
+      "m1": 3613.58,
+      "m1_ttft_ms": 148.08,
+      "d3": 3560.64,
+      "d3_ttft_ms": 150.06,
+      "m1_delta_vs_v12_pct": 58.8,
+      "d3_delta_vs_v12_pct": 58.58
+    },
+    "m2048": {
+      "m1": 5979.34,
+      "m1_ttft_ms": 345.18,
+      "d3": 5862.31,
+      "d3_ttft_ms": 352.23,
+      "m1_delta_vs_v12_pct": 50.53,
+      "d3_delta_vs_v12_pct": 49.27
+    }
+  },
+  "cold_concurrency_wall_e2e": {
+    "c4": {
+      "m1": 218.65,
+      "d3": 213.5,
+      "exact": "4/4"
+    },
+    "c8": {
+      "m1": 260.14,
+      "d3": 260.94,
+      "exact": "8/8"
+    },
+    "c16": {
+      "m1": 288.09,
+      "d3": 288.16,
+      "exact": "16/16",
+      "m1_delta_vs_v12_pct": 12.63,
+      "d3_delta_vs_v12_pct": 14.34
+    }
+  },
+  "fidelity_kl_fp8_kv": {
+    "fresh72": {
+      "items": 72,
+      "positions": 37556,
+      "mean_kl": 0.009742,
+      "top1_pct": 96.879,
+      "top1_matches": 36384,
+      "delta_vs_v12_kl": 0.000023,
+      "delta_vs_v12_ci95": [
+        -0.0002,
+        0.000231
+      ],
+      "delta_vs_rc1_kl": -0.000014,
+      "delta_vs_rc1_ci95": [
+        -0.000274,
+        0.000201
+      ],
+      "nan_or_inf_count": 0
+    },
+    "fresh70_excl_partial_overlaps": {
+      "items": 70,
+      "positions": 35419,
+      "excluded_ids": [
+        "fresh0027",
+        "fresh0042"
+      ],
+      "mean_kl": 0.01017,
+      "top1_pct": 96.807,
+      "top1_matches": 34288,
+      "delta_vs_v12_kl": 0.000033,
+      "delta_vs_v12_ci95": [
+        -0.000203,
+        0.000257
+      ],
+      "delta_vs_rc1_kl": -0.000013,
+      "delta_vs_rc1_ci95": [
+        -0.000281,
+        0.00022
+      ]
+    }
+  },
+  "loo_ablation_summary": {
+    "w2_final_all_on": {
+      "m1_tok_s": 122.55,
+      "d3_tok_s": 160.1,
+      "m512_m1": 3613.58,
+      "m2048_m1": 5979.34,
+      "c8_d3": 260.94,
+      "c16_d3": 288.16
+    },
+    "drop_b13_m1_megakernels": {
+      "m1_tok_s": 117.65,
+      "m1_delta_tok_s": -4.9,
+      "d3_tok_s": 160.85
+    },
+    "drop_sd14_c_ge_4_gate": {
+      "c8_d3": 256.73,
+      "c8_delta_tok_s": -4.21,
+      "c16_d3": 282.97,
+      "c16_delta_tok_s": -5.19
+    },
+    "drop_layout_nn_and_mqa16": {
+      "c8_d3": 252.79,
+      "c16_d3": 275.62
+    },
+    "drop_d7_sigmoid_layout_nn_mqa16": {
+      "m512_m1": 3322.93,
+      "m2048_m1": 5755.97,
+      "c8_d3": 249.02,
+      "c16_d3": 276.1
+    }
+  }
+}

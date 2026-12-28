@@ -1,20 +1,20 @@
 <div align="center">
-  <img src="assets/preview-banner.png" alt="Hy4.1-Flash v1.2 on Hyperflare with EXL3, by Lasse (@lasse_ai) and Niklas Lenz (@niklaslenz_ai)" width="100%" />
+  <img src="assets/preview-banner.png" alt="Hy4.1-Flash v1.3 on Hyperflare with EXL3, by Lasse (@lasse_ai) and Niklas Lenz (@niklaslenz_ai)" width="100%" />
   <br /><br />
   <a href="https://aktorlab.com"><img src="https://img.shields.io/badge/Aktor_Lab-070D1A?style=for-the-badge" alt="Aktor Lab" /></a>
   <a href="https://huggingface.co/tencent/Hy4.1-flash"><img src="https://img.shields.io/badge/Tencent-Hy4.1--flash-0055E9?style=for-the-badge" alt="Tencent Hy4.1-flash" /></a>
-  <a href="https://huggingface.co/aktor-lab/Hy4.1-Flash-EXL3-4.0bpw"><img src="https://img.shields.io/badge/EXL3-v1.2-FF4D00?style=for-the-badge" alt="EXL3 v1.2" /></a>
+  <a href="https://huggingface.co/aktor-lab/Hy4.1-Flash-EXL3-4.0bpw"><img src="https://img.shields.io/badge/EXL3-v1.3-FF4D00?style=for-the-badge" alt="EXL3 v1.3" /></a>
   <a href="https://x.com/lasse_ai"><img src="https://img.shields.io/badge/@lasse__ai-F4F4F6?style=for-the-badge" alt="@lasse_ai" /></a>
   <a href="https://x.com/niklaslenz_ai"><img src="https://img.shields.io/badge/@niklaslenz__ai-F4F4F6?style=for-the-badge" alt="@niklaslenz_ai" /></a>
 </div>
 
-# Hy4.1-Flash EXL3 on Hyperflare (v1.2)
+# Hy4.1-Flash EXL3 on Hyperflare (v1.3)
 
-**v1.2 Release** · Equal collaborators [Lasse (@lasse_ai)](https://x.com/lasse_ai) and [Niklas Lenz (@niklaslenz_ai)](https://x.com/niklaslenz_ai)
+**v1.3 Release** · Equal collaborators [Lasse (@lasse_ai)](https://x.com/lasse_ai) and [Niklas Lenz (@niklaslenz_ai)](https://x.com/niklaslenz_ai)
 
 Serve [Tencent Hy4.1-flash](https://huggingface.co/tencent/Hy4.1-flash) on one RTX PRO 6000 Blackwell or DGX Spark GB10. Candidate B keeps the language backbone, DFly2.1 drafter and SigLIP2 vision encoder in **78.97 GiB**. The four BF16 Engram tables stream from NVMe, leaving room for FP8 MLA KV at up to **1,048,576 tokens** (allocating `1,131,264` KV slots on RTX PRO 6000 and `2,672,512` M1 / `2,653,312` d3 KV tokens on DGX Spark GB10).
 
-The installer builds directly from the two public upstream repositories ([NVIDIA/hyperflare-inference](https://github.com/NVIDIA/hyperflare-inference) and [local-inference-lab/hyperflare-blackwell-recipes](https://github.com/local-inference-lab/hyperflare-blackwell-recipes)) plus the verified SHA-256 and `git write-tree` pinned v1.2 patches bundled under [patches/](patches/install-pins.json). [Engine metadata](ENGINE_PIN.json) records the exact public bases, patch digests, reconstructed tree hashes and qualification receipts for both GPUs (RTX PRO 6000 at v1.2; DGX Spark GB10 pinned at verified v1.1 `dae2fe11`).
+The installer builds directly from the two public upstream repositories ([NVIDIA/hyperflare-inference](https://github.com/NVIDIA/hyperflare-inference) and [local-inference-lab/hyperflare-blackwell-recipes](https://github.com/local-inference-lab/hyperflare-blackwell-recipes)) plus the verified SHA-256 and `git write-tree` pinned v1.3 patches bundled under [patches/](patches/install-pins.json). [Engine metadata](ENGINE_PIN.json) records the exact public bases, patch digests, reconstructed tree hashes and qualification receipts for both GPUs (RTX PRO 6000 `ea2b841d` and DGX Spark GB10 `718bce80`).
 
 > [!IMPORTANT]
 > **Blackwell-Only & Local NVMe Check (run before downloading ~212 GB)**
@@ -91,7 +91,7 @@ Hy4.1-Flash has 220B total parameters, with 11.3B active for text plus 0.43B for
 | Vision | SigLIP2-So400m-Patch16-Res512, 27 layers, hidden size 1,152 |
 | Drafting | 0.85B DFly2.1, five layers, adaptive `confidence_head_with_lc` |
 
-## Candidate B fidelity (v1.2)
+## Candidate B fidelity (v1.3)
 
 The 4.0 bpw EXL3 MUL1 anchor plus four sparse overlays gives **4.1821 effective bpw**. KL measures divergence from the BF16 oracle. Lower is better.
 
@@ -102,12 +102,12 @@ The 4.0 bpw EXL3 MUL1 anchor plus four sparse overlays gives **4.1821 effective 
 | Reused `vision_200` · BF16 ViT | 0.044244 | 0.018605 | -57.95% |
 | Fresh `fresh_confirm_72` · ExLlamaV3 BF16 KV | 0.010416 | 0.009132 | -12.32% |
 | Fresh `fresh_confirm_72` · ExLlamaV3 Q8 KV | 0.010418 | 0.009390 | -9.87% |
-| Fresh `fresh_confirm_72` · RTX v1.2 Hyperflare FP8 KV (72 items, 37,556 pos) | No paired anchor | 0.009719 | 96.837% top-1 |
-| Fresh `fresh_confirm_72` · RTX v1.2 sensitivity excl. `fresh0027`, `fresh0042` (70 items, 35,419 pos) | No paired anchor | 0.010137 | 96.745% top-1 |
-| Fresh `fresh_confirm_72` · Spark v1.1 Hyperflare FP8 KV (72 items, 37,556 pos) | No paired anchor | 0.009757 | 97.002% top-1 |
-| Fresh `fresh_confirm_72` · Spark v1.1 sensitivity excl. `fresh0027`, `fresh0042` (70 items, 35,419 pos) | No paired anchor | 0.010188 | 96.923% top-1 |
+| Fresh `fresh_confirm_72` · RTX v1.3 Hyperflare FP8 KV (72 items, 37,556 pos) | No paired anchor | 0.009742 | 96.879% top-1 |
+| Fresh `fresh_confirm_72` · RTX v1.3 sensitivity excl. `fresh0027`, `fresh0042` (70 items, 35,419 pos) | No paired anchor | 0.010170 | 96.807% top-1 |
+| Fresh `fresh_confirm_72` · Spark v1.3 Hyperflare FP8 KV (72 items, 37,556 pos) | No paired anchor | 0.009862 | 96.903% top-1 |
+| Fresh `fresh_confirm_72` · Spark v1.3 sensitivity excl. `fresh0027`, `fresh0042` (70 items, 35,419 pos) | No paired anchor | 0.010272 | 96.827% top-1 |
 
-On v1.2, RTX PRO 6000 matched v1.1 on `kl_bf16` FP8 KV (`0.009719` vs v1.1 `0.009718`, `delta = +0.000000`, 95% CI `[-0.000004, +0.000004]`, identical `36,368/37,556` top-1 matches; vs RC1 `0.009756`, `delta = -0.000037`). DGX Spark GB10 remains pinned at verified v1.1 (`0.009757` vs RC1 `0.009953`, `delta = -0.000195`). Both splits report the 2-item partial-overlap sensitivity (`fresh72` vs `fresh70` excluding `fresh0027` and `fresh0042`, which have partial scored-span 24-gram overlap with `heldout_240`; zero overlaps vs `calib_640` and zero ID or exact-hash overlaps vs `heldout_240`). [Benchmarks](BENCHMARKS.md) covers the split audit, confidence intervals, per-domain throughput and engine comparison.
+On v1.3, RTX PRO 6000 (`ea2b841d`) scored `0.009742` (`96.879%` top-1, `36,384/37,556`) on `fresh72` (`+0.000023` vs v1.2 `0.009719` / `96.837%`, 95% CI `[-0.000200, +0.000231]`; `-0.000014` vs RC1 `0.009756`) and `0.010170` (`96.807%` top-1, `34,288/35,419`) on `fresh70` (`+0.000033` vs v1.2 `0.010137` / `96.745%`, 95% CI `[-0.000203, +0.000257]`). DGX Spark GB10 (`718bce80`) scored `0.009862` (`96.903%` top-1) on `fresh72` (`+0.000105` vs v1.1 `0.009757` / `97.002%`; `-0.000090` vs RC1 `0.009953`) and `0.010272` (`96.827%` top-1) on `fresh70` (`+0.000084` vs v1.1 `0.010188` / `96.923%`; `-0.000113` vs RC1 `0.010386`). Both splits report the 2-item partial-overlap sensitivity (`fresh72` vs `fresh70` excluding `fresh0027` and `fresh0042`, which have partial scored-span 24-gram overlap with `heldout_240`; zero overlaps vs `calib_640` and zero ID or exact-hash overlaps vs `heldout_240`). [Benchmarks](BENCHMARKS.md) covers the split audit, confidence intervals, per-domain throughput and engine comparison.
 
 ## Memory budget
 
@@ -135,36 +135,38 @@ Hy4.1-Flash uses Helios wire-11 `HY_V4_ARGUMENT_TAGS` (`<tool_calls:opensource>`
 
 See [docs/MANUAL_INSTALL.md](docs/MANUAL_INSTALL.md) for runnable `curl` examples covering both modes, greedy sampling payloads and strict vs non-strict tool schemas.
 
-## Live performance (v1.2)
+## Live performance (v1.3)
 
-| Live Hyperflare metric | RTX PRO 6000 Blackwell (`sm_120a`, v1.2) | DGX Spark GB10 (`sm_121a`, TP1, v1.1) |
+| Live Hyperflare metric | RTX PRO 6000 Blackwell (`sm_120a`, v1.3) | DGX Spark GB10 (`sm_121a`, TP1, v1.3) |
 | --- | --- | --- |
-| Decode (tok/s) | 113.82 -> 155.29 tok/s (1.364x, DFly2.1 d3, cap-256) | 23.245 -> 33.48 tok/s (1.440x, DFly2.1 d3, 5-domain) |
-| Latency (ms/round) | 8.785 -> 13.515 ms/round | 43.020 -> 64.025 ms/round |
-| Tau (tok/round) | 2.1020 (40/40 exact, 9,476/9,476 IDs) | 2.1436 (20/20 prompts, 4,588/4,588 IDs exact) |
-| Concurrency | 258.44 -> 255.13 tok/s (cold c=16 wall E2E, 16/16 exact) | 73.88 M1 / 72.39 d3 tok/s (c=16 mixed 8-slot wall E2E; c=32 75.49 / 73.81) |
-| Prefill (tok/s) | 4,180.49 M1 / 4,143.46 d3 tok/s (cold M=2048; 10k 2,210.66 / 2,223.40) | 524.86 M1 / 532.89 d3 tok/s (cold M=2048; 5-domain 466.47 / 448.64) |
+| Decode (tok/s) | 122.55 -> 160.10 tok/s (1.306x, DFly2.1 d3, cap-256) | 23.245 -> 33.48 tok/s v1.1 ref (v1.3 paired: +2.0% M1, +1.5% d3) |
+| Latency (ms/round) | 8.160 -> 12.830 ms/round | 43.020 -> 64.025 ms/round v1.1 ref (v1.3 paired: -3.75% d3 ms/rd) |
+| Tau (tok/round) | 2.0572 (40/40 exact, 9,390/9,390 IDs) | 2.1436 v1.1 ref (v1.3: 20/20 exact, 61/61 conc, 0.0 MiB VmSwap) |
+| Concurrency | 288.09 -> 288.16 tok/s (cold c=16 wall E2E, 16/16 exact) | 73.88 M1 / 72.39 d3 tok/s v1.1 ref (v1.3 paired: +2.6% c=16, 61/61 exact) |
+| Prefill (tok/s) | 5,979.34 M1 / 5,862.31 d3 tok/s (cold M=2048; 10k 2,814.1 / 2,795.0) | 524.86 M1 / 532.89 d3 tok/s v1.1 ref (v1.3 paired: 1.68x/1.69x M=2048) |
 
-All RTX PRO 6000 v1.2 gates passed after clean `sm_120a` rebuild and re-export with the single-owner BF16 MQA16 `sm_m` WAR fix (canonical static `5/5`, live `6/6`, `fresh40_256` `40/40` / `9,476/9,476` IDs, `disjoint30` `30/30` / `3,840/3,840` IDs, cold prefill `M=2048` `4,180.49 M1 / 4,143.46 d3 tok/s` = `1.446x / 1.448x` vs v1.1, warm prefill `M=2048` `4,167.45 / 4,146.31 tok/s`, matched cold concurrency `c=1..32` `61/61` exact, and full 72-prompt FP8 KV KL `0.009719`). Isolated `compute-sanitizer` verification of the BF16 MQA16 WAR fix was executed on `sm_121a` only; no direct RTX sanitizer claim is made. All DGX Spark GB10 v1.1 gates remain verified on core `a49415ae` with ARM64 binary `57a10840` (canonical static `5/5`, live `6/6`, structured `11/11`, `4,588/4,588` exact output tokens across `20/20` prompts, `2.03x` M1 / `2.18x` d3 5-domain decode vs RC1, `8.79x` M1 / `8.33x` d3 matched 5-domain prefill (`466.47 / 448.64` vs RC1 `53.08 / 53.84 tok/s`), `12/12` exact cold prefill ladder trials (`524.86 / 532.89 tok/s` at `M=2048`), `61/61` exact mixed-cache concurrency rows).
+On RTX PRO 6000 (`sm_120a`, v1.3 commit `ea2b841d`, tree `4a951d01`), clean zero-spill build (`477` kernels, `0` spills), `133/133` CPU pytest, static acceptance `5/5`, `fresh40_256` (`40/40` / `9,390/9,390` exact IDs, M1 `122.55 tok/s` `+8.17%` vs v1.2, d3 `160.10 tok/s` `+3.68%` vs v1.2, `-5.29%` ms/round), cold prefill (`M=512` `3,613.58 / 3,560.64` `+58.80% / +58.58%`, `M=2048` `5,979.34 / 5,862.31` `+50.53% / +49.27%`, `five_domain` `2,553.5 / 2,511.3`, `10k` `2,814.1 / 2,795.0`), cold concurrency (`c=4` `218.65 / 213.50`, `c=8` `260.14 / 260.94`, `c=16` `288.09 / 288.16` `+12.63% / +14.34%`), `fresh72`/`fresh70` FP8 KV KL (`0.009742` / `0.010170`), and LOO ablation all passed directly on `ea2b841d` (core SHA-256 `c88c0959`). On DGX Spark GB10 (`sm_121a`, v1.3 commit `718bce80`, tree `59c66081`, core `c6d49682`), zero-spill CUDA 13.0 build, same-day Dec 28 paired ratios vs frozen v1.1 `a49415ae` (`M1` decode `+2.0%`, `d3` `+1.5%`, `d3` ms/round `-3.75%`, `five_domain` prefill `1.577x / 1.722x`, `M=2048` prefill `1.677x / 1.689x`, `c=16` `+2.6% / +2.4%`, fixed device bytes `-424.32 MiB`, `0.0 MiB` VmSwap, `0` pswpout), `20/20` exact parity, `12/12` prefill parity, `61/61` exact concurrency, `6/6` live acceptance, `11/11` structured outputs, and `fresh72`/`fresh70` FP8 KV KL (`0.009862` / `0.010272`) all passed.
 
 ### Honest qualification disclosures
 
+- **RTX v1.3 verification scope**: verified directly on `ea2b841d`: zero-spill 477-kernel build, 133/133 pytest, static 5/5, `fresh40_256` 40/40, cold prefill `M=512`/`M=2048`/`five_domain`/`long10k`, cold concurrency `c=4`/`8`/`16`, `fresh72`/`fresh70` KL, and LOO ablation. Carried over from v1.2 without re-running on `ea2b841d`: `disjoint30_128`, `c=1`/`c=32`, warm prefill, live 6/6, and Export B cross-export greedy3.
+- **DGX Spark v1.3 host SW Power Capping & `M=64` threshold**: on Dec 28, the test GB10 host logged `10,160,536,235 us` in `SW Power Capping` after rebooting onto kernel `7.0.0-1019-nvidia` / driver `595.99.02`, throttling immutable v1.1 `a49415ae` ~`1.75x-1.83x` vs Dec 26 unthrottled reference numbers; all v1.3 Spark ratios above are anchored to same-day Dec 28 paired runs on the identical host state. At `M=64`, the dense dequant-once threshold trades `-10.6%/-12.4%` (`107.63 / 107.58` vs `122.84 / 120.35 tok/s`) for large `M>=128` gains. On the synthetic `3,396`-token `d3` prefix proof, Helios adaptive chunking scheduled a single `prefill4096` chunk without a mid-prompt snapshot at `3,372` tokens (`d3` `5,184`-token long-cached suffix and `M1` warm hit passed cleanly).
 - **Explicit greedy sampling**: parity receipts use explicit `temperature=0, top_k=1, top_p=1` (`seed=0` RTX, `seed=42` Spark); default-sampling parity is not claimed when `top_k` is omitted.
-- **RTX matched COLD concurrency ratios only**: RTX concurrency comparisons vs v1.1 cite matched COLD wall E2E ratios only (`c=16` `258.44 / 255.13`, `1.065x / 1.048x`; `c=32` `234.36 / 233.02`, `1.083x / 1.081x`). Warm `c=16` and `c=32` speed ratios are excluded because prefix-cache reuse differed across arms/builds.
-- **BF16 MQA16 WAR fix sanitizer scope**: isolated `compute-sanitizer` (`memcheck`, `racecheck`, `synccheck`) verification of the single-owner `sm_m` patch (`hy41_fast_ops.cu` `778f0fd7`) ran on `sm_121a` only; RTX `sm_120a` verification covers clean zero-spill rebuild, runtime `.so` SHA-256 attestation, affected-kernel parity (including split-K), live acceptance, locked suite, disjoint confirmation and full 72-prompt FP8 KV KL without claiming direct RTX sanitizer execution.
-- **DGX Spark swap & host paging**: DGX Spark v1.1 runs are not swap-free; live runs measured low process VmSwap peaks of `8.26 MiB` (d3) and `36.39 MiB` (M1), alongside host paging of `62,790` pages in / `10,349` pages out on d3 (`127,008` pages in / `0` pages out on M1).
+- **RTX matched COLD concurrency ratios only**: RTX concurrency comparisons cite matched COLD wall E2E ratios only (`c=16` v1.3 `288.09 / 288.16`, `+12.63% / +14.34%` vs v1.2 `258.44 / 255.13`; v1.2 `c=32` `234.36 / 233.02`, `1.083x / 1.081x` vs v1.1). Warm `c=16` and `c=32` speed ratios are excluded because prefix-cache reuse differed across arms/builds.
+- **BF16 MQA16 WAR fix sanitizer scope**: isolated `compute-sanitizer` (`memcheck`, `racecheck`, `synccheck`) verification of the single-owner `sm_m` patch ran on `sm_121a` only; no direct RTX sanitizer execution is claimed.
+- **DGX Spark v1.1 swap & host paging baseline**: historical DGX Spark v1.1 runs are not swap-free; v1.1 measured low process VmSwap peaks of `8.26 MiB` (d3) and `36.39 MiB` (M1), alongside host paging of `62,790` pages in / `10,349` pages out on d3 (`127,008` pages in / `0` pages out on M1). v1.3 reduced fixed core device memory by `424.32 MiB` and measured `0.0 MiB` VmSwap and `0` host swap-out pages.
 - **Earlier Spark 48-vs-40 snapshot eviction miss**: both RC1 and v1.1 allocate `40` shared snapshot slots; the earlier `3,396`-token prefix miss occurred after `48` snapshots from the 20-prompt 5-domain run competed for those `40` slots (fresh starts hit `3,372/3,396` tokens and long-cache hit `5,184` tokens).
 - **TF32 18-ULP unit diagnostic**: `stage3_tf32_worst_outlier_swa_s64_p0` recorded abs err `0.00013507` (`18 ULP`), which fails under the original `1-ULP` criterion (the 3-way FP32 audit and all live/KL gates passed).
-- **2-item KL overlap sensitivity**: both GPUs disclose `fresh72` alongside `fresh70` excluding `fresh0027` and `fresh0042` (`0.009719` vs `0.010137` on RTX v1.2; `0.009757` vs `0.010188` on Spark v1.1).
+- **2-item KL overlap sensitivity**: both GPUs disclose `fresh72` alongside `fresh70` excluding `fresh0027` and `fresh0042` (v1.3: `0.009742` vs `0.010170` RTX, `0.009862` vs `0.010272` Spark; v1.2/v1.1 refs: `0.009719` vs `0.010137` RTX v1.2, `0.009757` vs `0.010188` Spark v1.1).
 
 See [BENCHMARKS.md](BENCHMARKS.md) for full tables, per-domain numbers, diagnostics and provenance.
 
 ## Engine and licensing
 
-Both runtime and recipes reconstruct deterministically from public upstream commits plus the bundled verified v1.2 patches in [patches/](patches/install-pins.json):
+Both runtime and recipes reconstruct deterministically from public upstream commits plus the bundled verified v1.3 patches in [patches/](patches/install-pins.json):
 
 - [NVIDIA/hyperflare-inference](https://github.com/NVIDIA/hyperflare-inference) at `bdf5b56842e610a28c72d32d6b3b3f5afd42b9be` + `01-engine-hy-v4-parser.patch`, `02-engine-budget.patch`, `03-engine-lock.patch` -> tree `2a7319eae2fc1818620746647c99707cf517172d` (`8d91a136` equivalent + patch `e372f045`).
-- [local-inference-lab/hyperflare-blackwell-recipes](https://github.com/local-inference-lab/hyperflare-blackwell-recipes) at `50f7e6aa9b6c5182331c9f6e1479623bb8222491` + `recipes-rtx.patch` (`sm_120a` v1.2, tree `adc2cdb275ecbf1c7ffd86c5951e77330f0ca2ac`, commit `435502ea`) or `recipes-spark.patch` (`sm_121a` v1.1, tree `1826b661e243d1c8942cb8bb0d8c0746b8c49a62`, commit `dae2fe11`).
+- [local-inference-lab/hyperflare-blackwell-recipes](https://github.com/local-inference-lab/hyperflare-blackwell-recipes) at `50f7e6aa9b6c5182331c9f6e1479623bb8222491` + `recipes-rtx.patch` (`sm_120a` v1.3, tree `4a951d01c2cf730e6fe43c57fbf313f2652281f6`, commit `ea2b841d`) or `recipes-spark.patch` (`sm_121a` v1.3, tree `59c66081573d197030f31e04f5be3c9e3539ccd3`, commit `718bce80`).
 
 See [ENGINE_PIN.json](ENGINE_PIN.json) for all machine-readable digests and receipts.
 

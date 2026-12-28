@@ -92,9 +92,9 @@ case ${0##*/} in
               if [[ -n ${TEST_RECIPES_WRITE_TREE:-} ]]; then
                 echo "$TEST_RECIPES_WRITE_TREE"
               elif grep -qx "recipes-spark.patch" "$dir/.applied_patches" 2>/dev/null; then
-                echo "1826b661e243d1c8942cb8bb0d8c0746b8c49a62"
+                echo "59c66081573d197030f31e04f5be3c9e3539ccd3"
               else
-                echo "adc2cdb275ecbf1c7ffd86c5951e77330f0ca2ac"
+                echo "4a951d01c2cf730e6fe43c57fbf313f2652281f6"
               fi
             else
               echo "${TEST_RUNTIME_WRITE_TREE:-2a7319eae2fc1818620746647c99707cf517172d}"
@@ -103,9 +103,9 @@ case ${0##*/} in
             # git -C <dir> -c user.name=... -c user.email=... commit ...
             if [[ $kind == recipes ]]; then
               if grep -qx "recipes-spark.patch" "$dir/.applied_patches" 2>/dev/null; then
-                echo "1826b661e243d1c8942cb8bb0d8c0746b8c49a62" > "$dir/.head_tree"
+                echo "59c66081573d197030f31e04f5be3c9e3539ccd3" > "$dir/.head_tree"
               else
-                echo "adc2cdb275ecbf1c7ffd86c5951e77330f0ca2ac" > "$dir/.head_tree"
+                echo "4a951d01c2cf730e6fe43c57fbf313f2652281f6" > "$dir/.head_tree"
               fi
             else
               echo "2a7319eae2fc1818620746647c99707cf517172d" > "$dir/.head_tree"
@@ -222,7 +222,7 @@ for gpu in pro6000 spark; do
   test_case "$gpu no filesystem changes" test ! -e "$tmp/not created"
   if [[ $gpu == spark ]]; then
     test_case 'spark arch recipe patch' ok 'recipes-spark.patch'
-    test_case 'spark arch recipe tree' ok '1826b661e243d1c8942cb8bb0d8c0746b8c49a62'
+    test_case 'spark arch recipe tree' ok '59c66081573d197030f31e04f5be3c9e3539ccd3'
     test_case 'spark omits rtx patch' absent 'recipes-rtx.patch'
     test_case 'spark default memory reserve -10G' ok '--memory-limit -10G'
     test_case 'spark default kv-cache-limit auto' ok '--kv-cache-limit auto'
@@ -231,7 +231,7 @@ for gpu in pro6000 spark; do
     test_case 'spark default forbids -16G' absent '-16G'
   else
     test_case 'pro6000 arch recipe patch' ok 'recipes-rtx.patch'
-    test_case 'pro6000 arch recipe tree' ok 'adc2cdb275ecbf1c7ffd86c5951e77330f0ca2ac'
+    test_case 'pro6000 arch recipe tree' ok '4a951d01c2cf730e6fe43c57fbf313f2652281f6'
     test_case 'pro6000 omits spark patch' absent 'recipes-spark.patch'
     test_case 'pro6000 default kv-cache-limit memory' ok '--kv-cache-limit memory'
     test_case 'pro6000 no forced memory limit' absent '--memory-limit'
@@ -574,7 +574,7 @@ test_case 'mismatched runtime write-tree rejected' rejected 'Runtime write-tree 
 
 # Mismatched HEAD^{tree} on existing checkout MUST be rejected (e.g. wrong arch or unpatched).
 capture env TEST_RECIPES_TREE=wrongtree "$tmp/repo/install.sh" --dir "$work" --export-only
-test_case 'stale recipes tree rejected' rejected 'Expected recipes tree adc2cdb275ecbf1c7ffd86c5951e77330f0ca2ac'
+test_case 'stale recipes tree rejected' rejected 'Expected recipes tree 4a951d01c2cf730e6fe43c57fbf313f2652281f6'
 capture env TEST_RUNTIME_TREE=wrongtree "$tmp/repo/install.sh" --dir "$work" --export-only
 test_case 'stale runtime tree rejected' rejected 'Expected runtime tree 2a7319eae2fc1818620746647c99707cf517172d'
 

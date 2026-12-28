@@ -1,0 +1,178 @@
+{
+  "schema": "hy41-flash-dgx-spark-qualification/3",
+  "release_version": "v1.3",
+  "hardware": "NVIDIA DGX Spark GB10 (sm_121a, 48 SMs, 121 GiB UMA, Arm64, TP1)",
+  "provenance": {
+    "reconstruction": "50f7e6aa9b6c5182331c9f6e1479623bb8222491 + patches/recipes-spark.patch (sha256 773877b6b128b97d4c73e614371f2bcd94ca9015dfcbd8a894d894395eccc5d1)",
+    "reconstructed_commit": "718bce80cbbf46d25aa7e65fabf1f45e898a94b1",
+    "tree_sha": "59c66081573d197030f31e04f5be3c9e3539ccd3",
+    "baseline_v11_commit": "dae2fe11ec144663f991bbe43a49c107b93abfbd",
+    "baseline_core_id": "a49415ae483218fcef2ceb59186b781cbea22d461e22f4d0c972d80df99be7fd",
+    "v13_core_id": "c6d496821d5884443f4c63ed3b6404fc8856a276017449e1dbb3ef6facdb7091",
+    "arm64_binary_sha256": "57a108401fcc7cc72777c1610e9da2e54fe28b216028bf0ea264883565176b8b",
+    "spark_cuda_nvcc": "V13.0.88",
+    "spark_cuda130_spills": 0,
+    "spark_host_kernel": "7.0.0-1019-nvidia",
+    "spark_host_driver": "595.99.02",
+    "device_bytes_baseline": 88779071488,
+    "device_bytes_v13": 88334139392,
+    "device_bytes_delta_mib": -424.32
+  },
+  "host_state_disclosure": {
+    "control_variance_detected": true,
+    "note": "On Dec 28, the test GB10 host accumulated 10,160,536,235 us in SW Power Capping after rebooting onto kernel 7.0.0-1019-nvidia / driver 595.99.02, throttling the immutable v1.1 core a49415ae ~1.75x-1.83x vs Dec 26 unthrottled v1.1 reference numbers. All v1.3 speedup ratios are anchored to same-day Dec 28 paired runs of frozen v1.1 vs v1.3 on the identical host state."
+  },
+  "key_changes_vs_v11": [
+    "Integrated zero-transpose bf16_kn EXL3 prefill dequant-once + cuBLASLt NN (+13.63% T2, 1.68x M=2048)",
+    "Integrated latent MoE v2/v5 (0 spills on CUDA 13.0, +21.43% v2 / +28.11% v5, 1.72x five_domain prefill)",
+    "Integrated swa512_h32_bf16 with single-owner sj==0 WAR fix (+45.90% T4) and 1.53x faster SM121a router",
+    "Selective decode keep: Blackwell PDL split-K reductions (96% overlap) + mr8_k8_f32; excluded sm121_v8 256t and preserved target_ctas=564/376",
+    "Reduced fixed core device memory by 424.3 MiB with 0.0 MiB VmSwap and 0 host swap-out pages"
+  ],
+  "sampling_payload": {
+    "temperature": 0.0,
+    "top_k": 1,
+    "top_p": 1.0,
+    "seed": 42
+  },
+  "paired_dec28_v13_vs_v11": {
+    "five_domain_m1": {
+      "v11_decode_tok_s": 12.73,
+      "v13_decode_tok_s": 12.984,
+      "decode_speedup_x": 1.02,
+      "v11_prefill_tok_s": 166.13,
+      "v13_prefill_tok_s": 261.96,
+      "prefill_speedup_x": 1.577,
+      "v11_e2e_tok_s": 6.866,
+      "v13_e2e_tok_s": 8.384,
+      "e2e_speedup_x": 1.221
+    },
+    "five_domain_d3": {
+      "v11_decode_tok_s": 15.911,
+      "v13_decode_tok_s": 16.145,
+      "decode_speedup_x": 1.015,
+      "v11_ms_per_round": 120.68,
+      "v13_ms_per_round": 116.159,
+      "ms_per_round_delta_pct": -3.75,
+      "v11_tau": 1.9201,
+      "v13_tau": 1.8754,
+      "v11_prefill_tok_s": 170.17,
+      "v13_prefill_tok_s": 293.09,
+      "prefill_speedup_x": 1.722,
+      "v11_e2e_tok_s": 7.786,
+      "v13_e2e_tok_s": 10.01,
+      "e2e_speedup_x": 1.286
+    },
+    "cold_prefill_ladder_tok_s": {
+      "m64": {
+        "v11_m1": 122.84,
+        "v13_m1": 107.63,
+        "v11_d3": 120.35,
+        "v13_d3": 107.58,
+        "note": "M=64 dequant threshold trade-off (-10.6%/-12.4%); M>=128 threshold follow-up in Wave-2"
+      },
+      "m128": {
+        "v11_m1": 107.94,
+        "v13_m1": 162.09,
+        "v11_d3": 108.92,
+        "v13_d3": 164.68
+      },
+      "m256": {
+        "v11_m1": 230.03,
+        "v13_m1": 291.22,
+        "v11_d3": 229.26,
+        "v13_d3": 294.88
+      },
+      "m512": {
+        "v11_m1": 199.25,
+        "v13_m1": 273.82,
+        "v11_d3": 197.33,
+        "v13_d3": 269.63
+      },
+      "m1024": {
+        "v11_m1": 128.48,
+        "v13_m1": 190.62,
+        "v11_d3": 129.71,
+        "v13_d3": 311.07
+      },
+      "m2048": {
+        "v11_m1": 196.5,
+        "v13_m1": 329.45,
+        "m1_speedup_x": 1.677,
+        "v11_d3": 198.34,
+        "v13_d3": 335.08,
+        "d3_speedup_x": 1.689
+      }
+    },
+    "concurrency_wall_e2e_tok_s": {
+      "c4": {
+        "v11_m1": 24.47,
+        "v13_m1": 23.99,
+        "v11_d3": 23.79,
+        "v13_d3": 23.54,
+        "exact": "4/4"
+      },
+      "c8": {
+        "v11_m1": 31.05,
+        "v13_m1": 31.3,
+        "v11_d3": 30.05,
+        "v13_d3": 30.27,
+        "exact": "8/8"
+      },
+      "c16": {
+        "v11_m1": 31.53,
+        "v13_m1": 32.35,
+        "v11_d3": 31.22,
+        "v13_d3": 31.96,
+        "exact": "16/16"
+      },
+      "c32": {
+        "v13_m1": 32.24,
+        "v13_d3": 31.96,
+        "exact": "32/32"
+      }
+    },
+    "memory_and_swap": {
+      "v13_m1_peak_gib": 112.218,
+      "v13_d3_peak_gib": 112.183,
+      "v13_m1_vmswap_mib": 0.0,
+      "v13_d3_vmswap_mib": 0.0,
+      "v13_pswpout_delta": 0
+    }
+  },
+  "fidelity_kl_fp8_kv": {
+    "fresh72": {
+      "items": 72,
+      "positions": 37556,
+      "mean_kl": 0.009862,
+      "top1_pct": 96.903,
+      "delta_vs_v11": 0.000105,
+      "delta_vs_rc1": -0.00009,
+      "nan_or_inf_count": 0
+    },
+    "fresh70_excl_partial_overlaps": {
+      "items": 70,
+      "positions": 35419,
+      "excluded_ids": [
+        "fresh0027",
+        "fresh0042"
+      ],
+      "mean_kl": 0.010272,
+      "top1_pct": 96.827,
+      "delta_vs_v11": 0.000084,
+      "delta_vs_rc1": -0.000113
+    }
+  },
+  "live_gates": {
+    "five_domain_m1_d3_parity": "20/20",
+    "prefill_ladder_m1_d3_parity": "12/12",
+    "concurrency_c1_to_c32_exact": "61/61",
+    "live_acceptance_m1": "6/6",
+    "live_acceptance_d3": "6/6",
+    "structured_outputs_m1": "11/11",
+    "structured_outputs_d3": "11/11",
+    "prefix_cache_proof_m1_warm_hit_ok": true,
+    "prefix_cache_proof_d3_warm_hit_ok": false,
+    "prefix_cache_proof_d3_note": "Helios adaptive chunking scheduled synthetic 3396-token prompt into single prefill4096 chunk without mid-prompt snapshot at 3372t; d3 long_cached_suffix (5184/5213) and warm_repeat_b1 (31t) hit cleanly."
+  }
+}
