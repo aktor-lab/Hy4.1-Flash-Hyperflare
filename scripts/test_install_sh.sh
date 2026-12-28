@@ -94,7 +94,7 @@ case ${0##*/} in
               elif grep -qx "recipes-spark.patch" "$dir/.applied_patches" 2>/dev/null; then
                 echo "1826b661e243d1c8942cb8bb0d8c0746b8c49a62"
               else
-                echo "14486d2f7ca12f84cb12ab71682956ce4911d462"
+                echo "adc2cdb275ecbf1c7ffd86c5951e77330f0ca2ac"
               fi
             else
               echo "${TEST_RUNTIME_WRITE_TREE:-2a7319eae2fc1818620746647c99707cf517172d}"
@@ -105,7 +105,7 @@ case ${0##*/} in
               if grep -qx "recipes-spark.patch" "$dir/.applied_patches" 2>/dev/null; then
                 echo "1826b661e243d1c8942cb8bb0d8c0746b8c49a62" > "$dir/.head_tree"
               else
-                echo "14486d2f7ca12f84cb12ab71682956ce4911d462" > "$dir/.head_tree"
+                echo "adc2cdb275ecbf1c7ffd86c5951e77330f0ca2ac" > "$dir/.head_tree"
               fi
             else
               echo "2a7319eae2fc1818620746647c99707cf517172d" > "$dir/.head_tree"
@@ -231,7 +231,7 @@ for gpu in pro6000 spark; do
     test_case 'spark default forbids -16G' absent '-16G'
   else
     test_case 'pro6000 arch recipe patch' ok 'recipes-rtx.patch'
-    test_case 'pro6000 arch recipe tree' ok '14486d2f7ca12f84cb12ab71682956ce4911d462'
+    test_case 'pro6000 arch recipe tree' ok 'adc2cdb275ecbf1c7ffd86c5951e77330f0ca2ac'
     test_case 'pro6000 omits spark patch' absent 'recipes-spark.patch'
     test_case 'pro6000 default kv-cache-limit memory' ok '--kv-cache-limit memory'
     test_case 'pro6000 no forced memory limit' absent '--memory-limit'
@@ -574,7 +574,7 @@ test_case 'mismatched runtime write-tree rejected' rejected 'Runtime write-tree 
 
 # Mismatched HEAD^{tree} on existing checkout MUST be rejected (e.g. wrong arch or unpatched).
 capture env TEST_RECIPES_TREE=wrongtree "$tmp/repo/install.sh" --dir "$work" --export-only
-test_case 'stale recipes tree rejected' rejected 'Expected recipes tree 14486d2f7ca12f84cb12ab71682956ce4911d462'
+test_case 'stale recipes tree rejected' rejected 'Expected recipes tree adc2cdb275ecbf1c7ffd86c5951e77330f0ca2ac'
 capture env TEST_RUNTIME_TREE=wrongtree "$tmp/repo/install.sh" --dir "$work" --export-only
 test_case 'stale runtime tree rejected' rejected 'Expected runtime tree 2a7319eae2fc1818620746647c99707cf517172d'
 

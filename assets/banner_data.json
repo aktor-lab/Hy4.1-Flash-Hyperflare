@@ -9,7 +9,7 @@
     "cards": [
       {
         "title": "RTX PRO 6000",
-        "detail": "140.52 tok/s · 243.33 c16"
+        "detail": "155.29 tok/s · 255.13 c16"
       },
       {
         "title": "DGX Spark GB10",
@@ -56,25 +56,25 @@
     ]
   },
   "hero_release_speeds": {
-    "status": "QUALIFIED_LIVE_V11",
-    "subtitle": "v1.1 · 2-GPU Verified",
+    "status": "QUALIFIED_LIVE_V12",
+    "subtitle": "v1.2 · 2-GPU Verified",
     "pill": "4-Bit EXL3 · DFly2.1",
     "tiles": [
       {
         "eyebrow": "DECODE + DFLY2.1",
-        "title": "140.52 tok/s",
+        "title": "155.29 tok/s",
         "meta": "cap-256 mean, PRO 6000",
         "detail": "DGX Spark 33.48 tok/s"
       },
       {
         "eyebrow": "CONCURRENCY",
-        "title": "243.33 tok/s",
+        "title": "255.13 tok/s",
         "meta": "Cold c=16 wall, PRO 6000",
         "detail": "DGX Spark 72.39 tok/s"
       },
       {
         "eyebrow": "PREFILL",
-        "title": "2,861.55 tok/s",
+        "title": "4,143.46 tok/s",
         "meta": "Cold M=2048, PRO 6000",
         "detail": "DGX Spark 532.89 tok/s"
       }

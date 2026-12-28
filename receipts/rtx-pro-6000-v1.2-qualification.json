@@ -1,0 +1,330 @@
+{
+  "schema": "hy41-flash-rtx-pro-6000-qualification/2",
+  "release_version": "v1.2",
+  "hardware": "NVIDIA RTX PRO 6000 Blackwell Workstation Edition (sm_120a, 96 GiB GDDR7, TP1)",
+  "spark_scope_note": "DGX Spark GB10 (sm_121a) remains pinned at verified v1.1 (dae2fe11); spark2_exact excluded.",
+  "war_fix": {
+    "patch_sha256": "25ad3d505777f599ef3d248d6c4c50a400d21cf6cd47b8e255980e02f1f96888",
+    "hy41_fast_ops_cu_before_sha256": "53aabc515872230ae84ef6ed47015a27d8f4af34f573b20113f923897a33e2d0",
+    "hy41_fast_ops_cu_after_sha256": "778f0fd7c61db51ec3d3b16085ebc1153d3c561e5a0d6374af12535f8870a106",
+    "sanitizer_scope_disclosure": "Isolated compute-sanitizer (memcheck, racecheck, synccheck) verification ran on sm_121a only; no direct RTX sanitizer execution is claimed."
+  },
+  "per_export_coverage": {
+    "export_a_unified": {
+      "reconstruction": "50f7e6aa9b6c5182331c9f6e1479623bb8222491 + patches/recipes-rtx.patch (sha256 caa720e5727b15109ec7a32265156cde674ec7f040b3104baf6673ede5ca8d3d)",
+      "reconstructed_commit": "435502ea56abd1ce060826b04ee01e17d9963b1d",
+      "tree_sha": "adc2cdb275ecbf1c7ffd86c5951e77330f0ca2ac",
+      "core_safetensors_sha256": "656db0c9b8ce732bf5c4e858ac2220f9e56856b8902872082356154a9024e9d6",
+      "fresh_cache_runtime_so_sha256": {
+        "libhy41_fast_ops.so": "b98f90e7b3a7e5651c1086c6442c599237544748c9bb0173ecde9df53553fb54",
+        "libhy41_exl3_moe.so": "62216dd464a07ac8cf2718ffd9fc717987c452169046b7709c9465bdb0a8d45c",
+        "libmuse_glimmer_kernels.so": "7c57db34e6ac0b88d5f76ec724aee8e6717b6807734220602416f7319a9f28b7"
+      },
+      "gates_verified": [
+        "sm_120a_zero_spill_build",
+        "cpu_contract_pytest",
+        "rtx_bf16_mqa16_swa_indexed_splitk_parity",
+        "live_one_prompt_smoke",
+        "recipe_acceptance_live_6_of_6",
+        "fresh40_256_m1_d3_40_of_40",
+        "disjoint30_128_m1_d3_30_of_30",
+        "warm_prefill_512_2048_8192_m1_d3",
+        "cold_prefill_ladder_64_to_2048_m1_d3_6_of_6",
+        "cold_concurrency_c1_to_c32_m1_d3_61_of_61",
+        "fresh_confirm_72_and_fresh70_fp8_kv_kl"
+      ]
+    },
+    "export_b_isolated_t1_t3": {
+      "reconstruction": "isolated T1+T3 (8284d473) + zero-fuzz WAR fix patch",
+      "reconstructed_commit": "435502ea56abd1ce060826b04ee01e17d9963b1d",
+      "tree_sha": "adc2cdb275ecbf1c7ffd86c5951e77330f0ca2ac",
+      "core_safetensors_sha256": "75f2c8b7645fa69cb9ceddccf75f14fc47ffe147626f6184c6f39aab34bd4104",
+      "fresh_cache_runtime_so_sha256": {
+        "libhy41_fast_ops.so": "ce37ed68c71c7210e7ce1fc50ef9db822b88666400e6989169327ad8128e4628",
+        "libhy41_exl3_moe.so": "772b71c68244898128ae07ce00392d73ab62d9040c5e266f7373368ffd86ab21",
+        "libmuse_glimmer_kernels.so": "a088c1a4fcd87561775c1ea9e8c6057f5a819a715dbe3fbb33029fa38b46ca2c"
+      },
+      "gates_verified": [
+        "sm_120a_zero_spill_build",
+        "fresh_cache_reexport",
+        "live_m1_d3_greedy3_exact_3_of_3_69_of_69_ids",
+        "cross_export_exact_vs_export_a_m1_and_d3_3_of_3_69_of_69_ids"
+      ]
+    }
+  },
+  "rtx_bf16_mqa16_parity": {
+    "parity_run_loaded_so_sha256": {
+      "libhy41_fast_ops.so": "d95982696a6d60fbcf4a0086041e00de241a8b3a2cd5d8b860ec327f7d997736",
+      "libhy41_exl3_moe.so": "e318be27529a6c0b353eb25bdea0c179d5407b0f5208df0a209bf6dc9de62498",
+      "libmuse_glimmer_kernels.so": "9b20d8bfd406f9ad77fe5a914b42aafd94825011f3a7d684899be0e71e8e26d4"
+    },
+    "swa512_bf16_vs_tf32": {
+      "max_abs": 0.000244,
+      "mean_abs": 0.000014
+    },
+    "indexed_bf16_vs_tf32": {
+      "max_abs": 0.000488,
+      "mean_abs": 0.000018
+    },
+    "splitk4_bf16_vs_tf32": {
+      "max_abs": 0.000488,
+      "mean_abs": 0.000017
+    },
+    "splitk4_bf16_vs_indexed_bf16": {
+      "max_abs": 0.000488,
+      "mean_abs": 0.000019
+    },
+    "all_finite": true,
+    "pass": true,
+    "matched_flags_micro_gates": {
+      "patched_nomath_so_sha256": "d367e3401caafb80f99d3f2becc0e3c3c01ceefa476967ecc8e0037f3c9b4cb1",
+      "orig_matched_nomath_so_sha256": "3d82da66f1e30874c1c3c1e012e4f27e329b20b2de27dd427cf0f902586135cd",
+      "orig_mixed_fastmath_control_so_sha256": "42c5ff9fe41da2e21575e59d255f3e798a5a1df4b900355d04eb94c87dab257a",
+      "within_build_repeatability_raw_mismatches": 0,
+      "across_build_matched_flags_raw_mismatches": {
+        "swa512_bf16": 0,
+        "indexed_bf16": 0,
+        "splitk4_bf16": 0
+      },
+      "across_build_mixed_fastmath_control_raw_mismatches": {
+        "swa512_bf16": 195,
+        "indexed_bf16": 22,
+        "splitk4_bf16": 269,
+        "signed_zero_mismatches": 0,
+        "fp64_max_abs_on_mismatching_rows": 0.00017417
+      },
+      "qblk256_vs_qblk64_raw_mismatches": 0,
+      "h8_finite_fp32_and_nan_neg_control_pass": true,
+      "n2_nan_scratch_poisoning_mismatches": 0,
+      "n1_forced_t1_to_t8_mismatches": 0
+    }
+  },
+  "live_acceptance_and_memory": {
+    "static_acceptance": "5/5",
+    "live_acceptance": "6/6",
+    "kv_tokens_allocated": 1131264,
+    "kv_gib_allocated": 9.5,
+    "sampled_vram_peak_mib": 95177.0,
+    "post_vision_delta_mib": 0.0,
+    "startup_sec": 25.6
+  },
+  "prefill_measurements_post_fix": {
+    "baseline_note": "Cold prefill gains compare matched post-fix v1.2 vs released v1.1 cold ladder. Warm prefill (512/2048/8192) is reported separately with no carryover of pre-fix T1 ratios.",
+    "warm_uncached_median_3_repeats": {
+      "m512": {
+        "m1_tok_s": 2579.0,
+        "m1_ttft_ms": 198.53,
+        "d3_tok_s": 2593.27,
+        "d3_ttft_ms": 197.43
+      },
+      "m2048": {
+        "m1_tok_s": 4167.45,
+        "m1_ttft_ms": 491.43,
+        "d3_tok_s": 4146.31,
+        "d3_ttft_ms": 493.93
+      },
+      "m8192": {
+        "m1_tok_s": 3862.02,
+        "m1_ttft_ms": 2121.17,
+        "d3_tok_s": 3844.32,
+        "d3_ttft_ms": 2130.94
+      }
+    },
+    "cold_ladder_matched_vs_v11": {
+      "m64": {
+        "m1_tok_s": 753.32,
+        "m1_ttft_ms": 84.96,
+        "d3_tok_s": 742.26,
+        "d3_ttft_ms": 86.23,
+        "m1_vs_v11_x": 1.009,
+        "exact": true
+      },
+      "m128": {
+        "m1_tok_s": 1146.58,
+        "m1_ttft_ms": 111.64,
+        "d3_tok_s": 1147.64,
+        "d3_ttft_ms": 111.53,
+        "m1_vs_v11_x": 0.999,
+        "exact": true
+      },
+      "m256": {
+        "m1_tok_s": 1801.4,
+        "m1_ttft_ms": 142.11,
+        "d3_tok_s": 1793.61,
+        "d3_ttft_ms": 142.73,
+        "m1_vs_v11_x": 1.225,
+        "exact": true
+      },
+      "m512": {
+        "m1_tok_s": 2610.31,
+        "m1_ttft_ms": 196.15,
+        "d3_tok_s": 2586.25,
+        "d3_ttft_ms": 197.97,
+        "m1_vs_v11_x": 1.273,
+        "exact": true
+      },
+      "m1024": {
+        "m1_tok_s": 2622.74,
+        "m1_ttft_ms": 390.43,
+        "d3_tok_s": 2603.13,
+        "d3_ttft_ms": 393.37,
+        "m1_vs_v11_x": 1.012,
+        "exact": true
+      },
+      "m2048": {
+        "m1_tok_s": 4180.49,
+        "m1_ttft_ms": 489.89,
+        "d3_tok_s": 4143.46,
+        "d3_ttft_ms": 494.27,
+        "m1_vs_v11_x": 1.446,
+        "d3_vs_v11_x": 1.448,
+        "exact": true
+      }
+    }
+  },
+  "decode_and_concurrency_post_fix": {
+    "fresh40_256": {
+      "exact_prompts": "40/40",
+      "exact_token_ids": "9476/9476",
+      "m1_decode_tok_s": 113.82,
+      "m1_ms_per_round": 8.785,
+      "m1_e2e_tok_s": 86.73,
+      "m1_vs_v11_x": 1.063,
+      "d3_decode_tok_s": 155.29,
+      "d3_ms_per_round": 13.515,
+      "d3_tau": 2.102,
+      "d3_e2e_tok_s": 108.68,
+      "d3_vs_m1_x": 1.364,
+      "d3_vs_v11_decode_x": 1.105,
+      "d3_vs_v11_e2e_x": 1.098,
+      "long10k_prefill_m1_tok_s": 2210.66,
+      "long10k_prefill_d3_tok_s": 2223.4
+    },
+    "disjoint30_128": {
+      "exact_prompts": "30/30",
+      "exact_token_ids": "3840/3840",
+      "m1_decode_tok_s": 114.98,
+      "m1_ms_per_round": 8.697,
+      "m1_e2e_tok_s": 111.95,
+      "d3_decode_tok_s": 154.9,
+      "d3_ms_per_round": 12.633,
+      "d3_tau": 1.9569,
+      "d3_e2e_tok_s": 143.8
+    },
+    "cold_concurrency_wall_e2e": {
+      "c1": {
+        "m1_tok_s": 102.06,
+        "d3_tok_s": 108.91,
+        "exact": "1/1"
+      },
+      "c4": {
+        "m1_tok_s": 203.95,
+        "d3_tok_s": 204.76,
+        "m1_vs_v11_x": 1.079,
+        "d3_vs_v11_x": 1.076,
+        "exact": "4/4"
+      },
+      "c8": {
+        "m1_tok_s": 242.61,
+        "d3_tok_s": 239.82,
+        "m1_vs_v11_x": 1.051,
+        "d3_vs_v11_x": 1.046,
+        "exact": "8/8"
+      },
+      "c16": {
+        "m1_tok_s": 258.44,
+        "d3_tok_s": 255.13,
+        "m1_vs_v11_x": 1.065,
+        "d3_vs_v11_x": 1.048,
+        "exact": "16/16"
+      },
+      "c32": {
+        "m1_tok_s": 234.36,
+        "d3_tok_s": 233.02,
+        "m1_vs_v11_x": 1.083,
+        "d3_vs_v11_x": 1.081,
+        "exact": "32/32"
+      }
+    }
+  },
+  "fidelity_kl_fp8_kv": {
+    "fresh72": {
+      "items": 72,
+      "positions": 37556,
+      "mean_kl": 0.009719,
+      "top1_pct": 96.837,
+      "top1_matches": 36368,
+      "delta_vs_v11_kl": 0.0,
+      "delta_vs_v11_ci95": [
+        -0.000004,
+        0.000004
+      ],
+      "delta_vs_rc1_kl": -0.000037,
+      "delta_vs_rc1_ci95": [
+        -0.000277,
+        0.000194
+      ]
+    },
+    "fresh70_excl_partial_overlaps": {
+      "items": 70,
+      "positions": 35419,
+      "excluded_ids": [
+        "fresh0027",
+        "fresh0042"
+      ],
+      "mean_kl": 0.010137,
+      "top1_pct": 96.745,
+      "top1_matches": 34266,
+      "delta_vs_v11_kl": 0.0,
+      "delta_vs_v11_ci95": [
+        -0.000004,
+        0.000004
+      ],
+      "delta_vs_rc1_kl": -0.000046,
+      "delta_vs_rc1_ci95": [
+        -0.000293,
+        0.0002
+      ]
+    }
+  },
+  "recipe_lint_reconciliation_28_gates": {
+    "passed_count": 20,
+    "total_checked": 28,
+    "passed_gates": [
+      "H1",
+      "H4",
+      "H6",
+      "H7",
+      "H8",
+      "H9",
+      "M2",
+      "M4",
+      "M5",
+      "N1",
+      "N2",
+      "N3",
+      "N4",
+      "Q1",
+      "Q2",
+      "Q3",
+      "P2",
+      "P3",
+      "P4",
+      "P6"
+    ],
+    "out_of_scope_decode_drafter_fails": [
+      "H2",
+      "H3",
+      "M1"
+    ],
+    "documented_tooling_or_engine_contract_fails": {
+      "P1": "Regex aktor-lab/[A-Za-z0-9._-]+ matches public HF model repo aktor-lab/Hy4.1-Flash-EXL3-4.0bpw and public GitHub repo aktor-lab/Hy4.1-Flash-Hyperflare; zero private clone URLs verified by test_repo_hygiene.py.",
+      "P5": "recipe_acceptance.py live passed 6/6 (0 skips); Helios binds HTTP listener after startup (immediate HTTP 200 rather than 503) and does not expose /health_generate or --no-grammar."
+    },
+    "not_applicable_by_diff_missing_evidence_gates": [
+      "H5",
+      "M3",
+      "Q4"
+    ]
+  }
+}
