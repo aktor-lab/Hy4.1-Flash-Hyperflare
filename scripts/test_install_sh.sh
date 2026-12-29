@@ -92,7 +92,7 @@ case ${0##*/} in
               if [[ -n ${TEST_RECIPES_WRITE_TREE:-} ]]; then
                 echo "$TEST_RECIPES_WRITE_TREE"
               elif grep -qx "recipes-spark.patch" "$dir/.applied_patches" 2>/dev/null; then
-                echo "59c66081573d197030f31e04f5be3c9e3539ccd3"
+                echo "c8cbeb37ae5b84096e177984e6cd2eb8996c0073"
               else
                 echo "4a951d01c2cf730e6fe43c57fbf313f2652281f6"
               fi
@@ -103,7 +103,7 @@ case ${0##*/} in
             # git -C <dir> -c user.name=... -c user.email=... commit ...
             if [[ $kind == recipes ]]; then
               if grep -qx "recipes-spark.patch" "$dir/.applied_patches" 2>/dev/null; then
-                echo "59c66081573d197030f31e04f5be3c9e3539ccd3" > "$dir/.head_tree"
+                echo "c8cbeb37ae5b84096e177984e6cd2eb8996c0073" > "$dir/.head_tree"
               else
                 echo "4a951d01c2cf730e6fe43c57fbf313f2652281f6" > "$dir/.head_tree"
               fi
@@ -222,7 +222,7 @@ for gpu in pro6000 spark; do
   test_case "$gpu no filesystem changes" test ! -e "$tmp/not created"
   if [[ $gpu == spark ]]; then
     test_case 'spark arch recipe patch' ok 'recipes-spark.patch'
-    test_case 'spark arch recipe tree' ok '59c66081573d197030f31e04f5be3c9e3539ccd3'
+    test_case 'spark arch recipe tree' ok 'c8cbeb37ae5b84096e177984e6cd2eb8996c0073'
     test_case 'spark omits rtx patch' absent 'recipes-rtx.patch'
     test_case 'spark default memory reserve -10G' ok '--memory-limit -10G'
     test_case 'spark default kv-cache-limit auto' ok '--kv-cache-limit auto'

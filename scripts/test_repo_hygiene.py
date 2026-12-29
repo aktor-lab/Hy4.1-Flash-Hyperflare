@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline gates for Hy4.1-Flash v1.3 copy, patches, profiles and banner assets."""
+"""Offline gates for Hy4.1-Flash v1.3.1 copy, patches, profiles and banner assets."""
 
 import hashlib
 import json
@@ -19,7 +19,7 @@ import zlib
 ROOT = Path(__file__).resolve().parents[1]
 passed = failed = 0
 
-INSTALL_PINS_SHA256 = "09d783f7be9ba54d74d370b7c0dd664f3776c46e55dc0f5c72d379a1c7603886"
+INSTALL_PINS_SHA256 = "1c772ad8870793a88634c75193cb6eb3604e8ff4f186741c8ade3cd5c4984ce2"
 PUBLIC_ENGINE_REPO = "https://github.com/NVIDIA/hyperflare-inference.git"
 PUBLIC_ENGINE_BASE = "bdf5b56842e610a28c72d32d6b3b3f5afd42b9be"
 PUBLIC_ENGINE_TREE = "2a7319eae2fc1818620746647c99707cf517172d"
@@ -27,8 +27,8 @@ PUBLIC_RECIPES_REPO = "https://github.com/local-inference-lab/hyperflare-blackwe
 PUBLIC_RECIPES_BASE = "50f7e6aa9b6c5182331c9f6e1479623bb8222491"
 RTX_RECIPES_COMMIT = "ea2b841d3071dff94b12c6b4e96a430f7b6323b7"
 RTX_RECIPES_TREE = "4a951d01c2cf730e6fe43c57fbf313f2652281f6"
-SPARK_RECIPES_COMMIT = "718bce80cbbf46d25aa7e65fabf1f45e898a94b1"
-SPARK_RECIPES_TREE = "59c66081573d197030f31e04f5be3c9e3539ccd3"
+SPARK_RECIPES_COMMIT = "23bb1a2d6338510cc67b3a4dbf08b7ec65ec8118"
+SPARK_RECIPES_TREE = "c8cbeb37ae5b84096e177984e6cd2eb8996c0073"
 
 
 def check(label, action):
@@ -172,8 +172,8 @@ def verify_pins():
         p, "schema", "release_version", "release_status", "target_repo", "authors", "model",
         "recipes", "runtime", "quant", "fidelity", "memory", "optional_offload_32gb", "live_speed",
     )
-    require(p["release_version"] == "v1.3" and p["release_status"] == "v1.3",
-            "expected v1.3 release status")
+    require(p["release_version"] == "v1.3.1" and p["release_status"] == "v1.3.1",
+            "expected v1.3.1 release status")
     for section, key, value in (
         ("model", "base_repo", "tencent/Hy4.1-flash"),
         ("model", "context", 1048576),
@@ -339,13 +339,13 @@ def verify_pins():
         spark_kl["status"] == "passed"
         and spark_kl["prior_anchor_4_07_excluded"] is True
         and spark_kl["kv_cache_dtype"] == "fp8"
-        and spark_kl["fresh_confirm_72"]["mean_kl"] == 0.009862
-        and spark_kl["fresh_confirm_72"]["top1_pct"] == 96.903
+        and spark_kl["fresh_confirm_72"]["mean_kl"] == 0.009882
+        and spark_kl["fresh_confirm_72"]["top1_pct"] == 96.77
         and spark_kl["fresh_confirm_72"]["positions"] == 37556
-        and spark_kl["sensitivity_70_excl_partial_overlaps"]["mean_kl"] == 0.010272
-        and spark_kl["sensitivity_70_excl_partial_overlaps"]["top1_pct"] == 96.827
+        and spark_kl["sensitivity_70_excl_partial_overlaps"]["mean_kl"] == 0.010303
+        and spark_kl["sensitivity_70_excl_partial_overlaps"]["top1_pct"] == 96.685
         and spark_kl["sensitivity_70_excl_partial_overlaps"]["positions"] == 35419,
-        "Spark v1.3 KL verified receipt mismatch",
+        "Spark v1.3.1 KL verified receipt mismatch",
     )
 
     pro_speed = p["live_speed"]["pro6000"]
@@ -367,7 +367,7 @@ def verify_pins():
     )
 
     spark_speed = p["live_speed"]["spark"]
-    paired = spark_speed["v13_paired_dec28_vs_v11"]
+    paired = spark_speed["v131_paired_dec28_vs_v11"]
     require(
         spark_speed["ms_per_round"] == 64.025
         and spark_speed["tau"] == 2.1436
@@ -382,18 +382,22 @@ def verify_pins():
         and spark_speed["concurrency_mixed_8slot_wall_e2e"]["c32"]["m1"] == 75.49
         and spark_speed["concurrency_mixed_8slot_wall_e2e"]["c32"]["d3"] == 73.81
         and spark_speed["acceptance"]["exact_output_ids"] == "4588/4588"
-        and paired["m1_decode_speedup_x"] == 1.02
+        and paired["m1_decode_speedup_x"] == 1.022
         and paired["d3_decode_speedup_x"] == 1.015
-        and paired["d3_ms_per_round_delta_pct"] == -3.75
-        and paired["five_domain_prefill_m1_speedup_x"] == 1.577
-        and paired["five_domain_prefill_d3_speedup_x"] == 1.722
-        and paired["m2048_prefill_m1_speedup_x"] == 1.677
-        and paired["m2048_prefill_d3_speedup_x"] == 1.689
-        and paired["c16_m1_speedup_x"] == 1.026
-        and paired["c16_d3_speedup_x"] == 1.024
-        and paired["device_bytes_delta_mib"] == -424.32
-        and paired["vmswap_mib"] == 0.0
+        and paired["m1_ms_per_round_delta_pct"] == -2.13
+        and paired["d3_ms_per_round_delta_pct"] == -1.6
+        and paired["m512_m1_speedup_x"] == 2.031
+        and paired["m512_d3_speedup_x"] == 2.065
+        and paired["m2048_prefill_m1_speedup_x"] == 1.703
+        and paired["m2048_prefill_d3_speedup_x"] == 1.68
+        and paired["c16_m1_speedup_x"] == 1.036
+        and paired["c16_d3_speedup_x"] == 1.055
+        and paired["prefix_cache_proof_m1_speedup_x"] == 22.53
+        and paired["prefix_cache_proof_d3_speedup_x"] == 22.85
+        and paired["device_bytes_delta_mib"] == -392.32
         and spark_speed["provenance"]["core_id"]
+            == "ed2db8f6e794d338408bade7736e1b5b6d9880bd8404e51c503c200f45b9029a"
+        and spark_speed["provenance"]["v13_wave1_core_id"]
             == "c6d496821d5884443f4c63ed3b6404fc8856a276017449e1dbb3ef6facdb7091"
         and spark_speed["provenance"]["v11_baseline_core_id"]
             == "a49415ae483218fcef2ceb59186b781cbea22d461e22f4d0c972d80df99be7fd"
@@ -401,7 +405,7 @@ def verify_pins():
             == "57a108401fcc7cc72777c1610e9da2e54fe28b216028bf0ea264883565176b8b"
         and spark_speed["provenance"]["recipes_commit"] == SPARK_RECIPES_COMMIT
         and spark_speed["provenance"]["recipes_tree"] == SPARK_RECIPES_TREE,
-        "DGX Spark v1.3 live_speed receipt mismatch",
+        "DGX Spark v1.3.1 live_speed receipt mismatch",
     )
 
 
@@ -433,6 +437,8 @@ def verify_negative_claim_guards():
     for path in (Path("README.md"), Path("BENCHMARKS.md")):
         text = path.read_text(encoding="utf-8")
         for needle in (
+            "0.009882", "96.770%", "0.010303", "96.685%",
+            "294.23 MiB", "2,960",
             "0.009742", "96.879%", "0.010170", "96.807%",
             "0.009862", "96.903%", "0.010272", "96.827%",
             "SW Power Capping", "M=64",
@@ -444,7 +450,7 @@ def verify_negative_claim_guards():
             "stage3_tf32_worst_outlier_swa_s64_p0", "0.00013507", "18 ULP",
             "3,396", "3,372", "5,184",
         ):
-            require(needle in text, f"{path} missing required v1.3 disclosure {needle!r}")
+            require(needle in text, f"{path} missing required v1.3.1 disclosure {needle!r}")
 
     readme_text = Path("README.md").read_text(encoding="utf-8")
     require("optional_offload_32gb" in readme_text,
@@ -464,7 +470,7 @@ def verify_manifest():
         "engine", "quant", "variants", "thinking",
     )
     pin = read_json("ENGINE_PIN.json")
-    require(data["aktor_manifest"] == 1 and data["status"] == "v1.3", "unexpected manifest")
+    require(data["aktor_manifest"] == 1 and data["status"] == "v1.3.1", "unexpected manifest")
     require(pin["runtime"]["reconstructed_from_commit"].startswith(data["engine"]["version"]),
             "runtime mismatch")
     require(pin["quant"]["repo"] in data["model_aliases"], "missing HF alias")
@@ -516,9 +522,9 @@ def verify_copy():
             f"unexpected social cards: {d['social']['cards']}")
 
     rel = d["hero_release_speeds"]
-    require(rel["status"] == "QUALIFIED_LIVE_V13",
-            "hero_release_speeds.status must be QUALIFIED_LIVE_V13")
-    require(rel["subtitle"] == "v1.3 · 2-GPU Verified", "unexpected hero_release_speeds subtitle")
+    require(rel["status"] == "QUALIFIED_LIVE_V131",
+            "hero_release_speeds.status must be QUALIFIED_LIVE_V131")
+    require(rel["subtitle"] == "v1.3.1 · 2-GPU Verified", "unexpected hero_release_speeds subtitle")
     require(rel["pill"] == "4-Bit EXL3 · DFly2.1", "unexpected hero_release_speeds pill")
     require(rel["pills"] == ["PRO 6000", "DGX SPARK", "DFLY 2.1", "VISION", "TOOLS"],
             "unexpected hero_release_speeds pills")
@@ -539,7 +545,7 @@ def verify_copy():
             "eyebrow": "PREFILL",
             "title": "5,862.31 tok/s",
             "meta": "Cold M=2048, PRO 6000",
-            "detail": "DGX Spark 1.69x vs v1.1",
+            "detail": "DGX Spark 1.70x vs v1.1",
         },
     ]
     require(rel["tiles"] == expected_tiles,
@@ -712,15 +718,15 @@ def speed_table(path):
     require(len(rows) == 5, "incomplete qualification table")
     expected = [
         ("122.55 -> 160.10 tok/s (1.306x, DFly2.1 d3, cap-256)",
-         "23.245 -> 33.48 tok/s v1.1 ref (v1.3 paired: +2.0% M1, +1.5% d3)"),
+         "23.245 -> 33.48 tok/s v1.1 ref (v1.3.1 paired: +2.2% M1, +1.5% d3)"),
         ("8.160 -> 12.830 ms/round",
-         "43.020 -> 64.025 ms/round v1.1 ref (v1.3 paired: -3.75% d3 ms/rd)"),
+         "43.020 -> 64.025 ms/round v1.1 ref (v1.3.1 paired: -2.1% M1, -1.6% d3)"),
         ("2.0572 (40/40 exact, 9,390/9,390 IDs)",
-         "2.1436 v1.1 ref (v1.3: 20/20 exact, 61/61 conc, 0.0 MiB VmSwap)"),
+         "2.1436 v1.1 ref (v1.3.1: 20/20 exact, 61/61 conc, 22.85x d3 cache)"),
         ("288.09 -> 288.16 tok/s (cold c=16 wall E2E, 16/16 exact)",
-         "73.88 M1 / 72.39 d3 tok/s v1.1 ref (v1.3 paired: +2.6% c=16, 61/61 exact)"),
+         "73.88 M1 / 72.39 d3 tok/s v1.1 ref (v1.3.1 paired: +3.6%/+5.5% c=16)"),
         ("5,979.34 M1 / 5,862.31 d3 tok/s (cold M=2048; 10k 2,814.1 / 2,795.0)",
-         "524.86 M1 / 532.89 d3 tok/s v1.1 ref (v1.3 paired: 1.68x/1.69x M=2048)"),
+         "524.86 M1 / 532.89 d3 tok/s v1.1 ref (v1.3.1: 2.07x M512, 1.70x M2048)"),
     ]
     for row, (exp_rtx, exp_spark) in zip(rows, expected):
         cells = [cell.strip() for cell in row.strip("|").split("|")[1:]]
@@ -771,7 +777,7 @@ def main():
             check(f"JSON {path}", lambda p=path: read_json(p))
     check("bundled patches and pins", verify_bundled_patches)
     check("zero private repo URLs", verify_no_private_repo_urls)
-    check("v1.3 pins and receipts", verify_pins)
+    check("v1.3.1 pins and receipts", verify_pins)
     check("negative claim guards", verify_negative_claim_guards)
     check("aktor manifest", verify_manifest)
     check("banner copy", verify_copy)

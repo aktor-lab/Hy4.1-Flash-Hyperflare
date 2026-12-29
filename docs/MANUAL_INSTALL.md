@@ -1,8 +1,8 @@
-# Manual setup and verification (v1.3)
+# Manual setup and verification (v1.3.1)
 
 [Serving kit](../README.md) · [Recipes](../recipes/README.md) · [Fidelity and memory](../BENCHMARKS.md)
 
-**v1.3 Release** · Equal collaborators Lasse (@lasse_ai) and Niklas Lenz (@niklaslenz_ai)
+**v1.3.1 Release** · Equal collaborators Lasse (@lasse_ai) and Niklas Lenz (@niklaslenz_ai)
 
 ## 1. Check the target
 
@@ -25,14 +25,14 @@ device=0
 
 For the automated path run `./install.sh` or a [profile wrapper](../recipes/README.md). For a manual build continue below.
 
-## 2. Clone public bases and apply verified v1.3 patches
+## 2. Clone public bases and apply verified v1.3.1 patches
 
 Read [ENGINE_PIN.json](../ENGINE_PIN.json) and [patches/install-pins.json](../patches/install-pins.json) before cloning. Both upstream repositories are public; no private GitHub access is needed. Verify the bundled patch digests first, apply the three engine patches plus the single target-architecture recipe patch, and confirm the exact `git write-tree` hashes. Never substitute an unverified branch tip.
 
 Select `recipes_patch` and `recipes_tree` for your GPU:
 
 - **RTX PRO 6000 Blackwell (`sm_120a`)**: `recipes_patch=recipes-rtx.patch`, `recipes_tree=4a951d01c2cf730e6fe43c57fbf313f2652281f6` (reconstructs `ea2b841d3071dff94b12c6b4e96a430f7b6323b7`)
-- **DGX Spark GB10 (`sm_121a`)**: `recipes_patch=recipes-spark.patch`, `recipes_tree=59c66081573d197030f31e04f5be3c9e3539ccd3` (reconstructs `718bce80cbbf46d25aa7e65fabf1f45e898a94b1`)
+- **DGX Spark GB10 (`sm_121a`)**: `recipes_patch=recipes-spark.patch`, `recipes_tree=c8cbeb37ae5b84096e177984e6cd2eb8996c0073` (reconstructs `23bb1a2d6338510cc67b3a4dbf08b7ec65ec8118`)
 
 ```bash
 set -euo pipefail
@@ -42,7 +42,7 @@ mkdir -p "$work/cores" "$work/weights"
 # Set recipes_patch and recipes_tree for your target GPU (example below: RTX PRO 6000 sm_120a).
 # For DGX Spark sm_121a, set:
 #   recipes_patch=recipes-spark.patch
-#   recipes_tree=59c66081573d197030f31e04f5be3c9e3539ccd3
+#   recipes_tree=c8cbeb37ae5b84096e177984e6cd2eb8996c0073
 recipes_patch=recipes-rtx.patch
 recipes_tree=4a951d01c2cf730e6fe43c57fbf313f2652281f6
 runtime_tree=2a7319eae2fc1818620746647c99707cf517172d
@@ -55,7 +55,7 @@ git -C "$recipes" checkout --detach 50f7e6aa9b6c5182331c9f6e1479623bb8222491
 git -C "$recipes" apply --index "$kit/patches/$recipes_patch"
 test "$(git -C "$recipes" write-tree)" = "$recipes_tree"
 git -C "$recipes" -c user.name='Hy4.1-Flash Installer' -c user.email='hy41-installer@localhost' \
-  commit --no-gpg-sign -m 'Apply verified Hy4.1-Flash v1.3 patches'
+  commit --no-gpg-sign -m 'Apply verified Hy4.1-Flash v1.3.1 patches'
 
 git clone https://github.com/NVIDIA/hyperflare-inference.git "$runtime"
 git -C "$runtime" checkout --detach bdf5b56842e610a28c72d32d6b3b3f5afd42b9be
@@ -64,7 +64,7 @@ git -C "$runtime" apply --index "$kit/patches/02-engine-budget.patch"
 git -C "$runtime" apply --index "$kit/patches/03-engine-lock.patch"
 test "$(git -C "$runtime" write-tree)" = "$runtime_tree"
 git -C "$runtime" -c user.name='Hy4.1-Flash Installer' -c user.email='hy41-installer@localhost' \
-  commit --no-gpg-sign -m 'Apply verified Hy4.1-Flash v1.3 patches'
+  commit --no-gpg-sign -m 'Apply verified Hy4.1-Flash v1.3.1 patches'
 
 test -f "$recipes/hyperflare_recipes/recipes/hy41_flash/recipe.py"
 grep -q HY_V4_ARGUMENT_TAGS "$runtime/ignition/preparation/runtime_core_pb2.py"

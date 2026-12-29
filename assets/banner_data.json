@@ -56,8 +56,8 @@
     ]
   },
   "hero_release_speeds": {
-    "status": "QUALIFIED_LIVE_V13",
-    "subtitle": "v1.3 · 2-GPU Verified",
+    "status": "QUALIFIED_LIVE_V131",
+    "subtitle": "v1.3.1 · 2-GPU Verified",
     "pill": "4-Bit EXL3 · DFly2.1",
     "tiles": [
       {
@@ -76,7 +76,7 @@
         "eyebrow": "PREFILL",
         "title": "5,862.31 tok/s",
         "meta": "Cold M=2048, PRO 6000",
-        "detail": "DGX Spark 1.69x vs v1.1"
+        "detail": "DGX Spark 1.70x vs v1.1"
       }
     ],
     "pills": [

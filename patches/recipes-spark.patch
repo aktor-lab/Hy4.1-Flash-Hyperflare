@@ -29489,10 +29489,10 @@ index 00000000..d548ca37
 +    return out_buf
 diff --git a/hyperflare_recipes/components/hy41_exl3_moe.py b/hyperflare_recipes/components/hy41_exl3_moe.py
 new file mode 100644
-index 00000000..53de6a2a
+index 00000000..11c21163
 --- /dev/null
 +++ b/hyperflare_recipes/components/hy41_exl3_moe.py
-@@ -0,0 +1,516 @@
+@@ -0,0 +1,554 @@
 +# SPDX-FileCopyrightText: Copyright (c) 2026 Flare community contributors
 +# SPDX-License-Identifier: Apache-2.0
 +
@@ -29840,6 +29840,8 @@ index 00000000..53de6a2a
 +    inter_rot: torch.Tensor
 +    down_buf: torch.Tensor
 +    dedup_ws: torch.Tensor
++    down_buf_small: torch.Tensor | None = None
++    shared_arena: torch.Tensor | None = None
 +
 +    @classmethod
 +    def allocate(
@@ -29852,22 +29854,53 @@ index 00000000..53de6a2a
 +        device: torch.device | str,
 +    ) -> Hy41MixedExl3MoeScratch:
 +        dev = torch.device(device)
-+        slots = int(max_tokens) * int(top_k)
-+        # Unified in-CTA K_SPLIT stage-1 needs 2 * slots rows across all M=1..max_tokens.
-+        down_rows = max(2 * slots, min(int(max_tokens), 16) * int(top_k) * 8)
-+        down_cols = max(int(hidden_size), int(intermediate_size))
-+        # Account for m_tile >= 8 in SM121a Grouped TC MoE tile tables and V5 sorted/inverse slots.
-+        v2_ints = 2048 + 3 * ((slots // 8) + 512) + slots
-+        v5_ints = 1280 + 3 * 512 + 3 * 512 + 4 * ((slots // 128) + 512) + 2 * slots + 256
-+        dedup_ints = max(1280, v2_ints, v5_ints)
++        m_cap = int(max_tokens)
++        k_top = int(top_k)
++        h_dim = int(hidden_size)
++        i_dim = int(intermediate_size)
++        slots = m_cap * k_top
++        down_cols = max(h_dim, i_dim)
++        v2_max_s = min(512, slots)
++        v2_max_l = max(1, (slots // 128) + min(512, slots // 65))
++        v2_dedup_ints = 1280 + 3 * v2_max_s + 4 * v2_max_l + 2 * slots
++        v5_max_t = min(512, slots)
++        v5_max_s = max(1, min(512, slots // 33)) if slots > 32 else 1
++        v5_dedup_ints = 1280 + 3 * v5_max_t + 3 * v5_max_s + 4 * v2_max_l + 2 * slots
++        dedup_ints = max(1280, v2_dedup_ints, v5_dedup_ints, 2048 + 3 * ((slots // 8) + 512) + 2 * slots)
++        if m_cap > 32:
++            # Alias non-overlapping gate/up rotated inputs with TC down_buf in one shared arena.
++            rot_bytes = slots * h_dim * 2
++            down_tc_bytes = slots * down_cols * 4
++            arena_bytes = max(2 * rot_bytes, down_tc_bytes)
++            arena = torch.empty((arena_bytes,), dtype=torch.uint8, device=dev)
++            gate_x_rot = arena[:rot_bytes].view(torch.float16).view(slots, h_dim)
++            up_x_rot = arena[rot_bytes : 2 * rot_bytes].view(torch.float16).view(slots, h_dim)
++            down_buf = arena[:down_tc_bytes].view(torch.float32).view(slots, down_cols)
++            small_slots = 32 * k_top
++            small_down_rows = max(2 * small_slots, 16 * k_top * 8)
++            down_buf_small = torch.empty((small_down_rows, down_cols), dtype=torch.float32, device=dev)
++            return cls(
++                max_tokens=m_cap,
++                top_k=k_top,
++                hidden_size=h_dim,
++                intermediate_size=i_dim,
++                gate_x_rot=gate_x_rot,
++                up_x_rot=up_x_rot,
++                inter_rot=torch.empty((slots, i_dim), dtype=torch.float16, device=dev),
++                down_buf=down_buf,
++                dedup_ws=torch.empty((dedup_ints,), dtype=torch.int32, device=dev),
++                down_buf_small=down_buf_small,
++                shared_arena=arena,
++            )
++        down_rows = max(2 * slots, min(m_cap, 16) * k_top * 8)
 +        return cls(
-+            max_tokens=int(max_tokens),
-+            top_k=int(top_k),
-+            hidden_size=int(hidden_size),
-+            intermediate_size=int(intermediate_size),
-+            gate_x_rot=torch.empty((slots, hidden_size), dtype=torch.float16, device=dev),
-+            up_x_rot=torch.empty((slots, hidden_size), dtype=torch.float16, device=dev),
-+            inter_rot=torch.empty((slots, intermediate_size), dtype=torch.float16, device=dev),
++            max_tokens=m_cap,
++            top_k=k_top,
++            hidden_size=h_dim,
++            intermediate_size=i_dim,
++            gate_x_rot=torch.empty((slots, h_dim), dtype=torch.float16, device=dev),
++            up_x_rot=torch.empty((slots, h_dim), dtype=torch.float16, device=dev),
++            inter_rot=torch.empty((slots, i_dim), dtype=torch.float16, device=dev),
 +            down_buf=torch.empty((down_rows, down_cols), dtype=torch.float32, device=dev),
 +            dedup_ws=torch.empty((dedup_ints,), dtype=torch.int32, device=dev),
 +        )
@@ -29950,6 +29983,11 @@ index 00000000..53de6a2a
 +                stream,
 +            )
 +        elif self.use_tc:
++            down_buf = (
++                self.scratch.down_buf_small
++                if (tokens <= 32 and self.scratch.down_buf_small is not None)
++                else self.scratch.down_buf
++            )
 +            rc = lib.launch_hy41_exl3_moe_mixed_v2(
 +                lat_c.data_ptr(),
 +                ids_c.data_ptr(),
@@ -29966,7 +30004,7 @@ index 00000000..53de6a2a
 +                self.scratch.gate_x_rot.data_ptr(),
 +                self.scratch.up_x_rot.data_ptr(),
 +                self.scratch.inter_rot.data_ptr(),
-+                self.scratch.down_buf.data_ptr(),
++                down_buf.data_ptr(),
 +                self.scratch.dedup_ws.data_ptr(),
 +                out.data_ptr(),
 +                tokens,
@@ -30011,10 +30049,10 @@ index 00000000..53de6a2a
 +        return out
 diff --git a/hyperflare_recipes/components/hy41_fast_ops.py b/hyperflare_recipes/components/hy41_fast_ops.py
 new file mode 100644
-index 00000000..bce613f1
+index 00000000..5691025c
 --- /dev/null
 +++ b/hyperflare_recipes/components/hy41_fast_ops.py
-@@ -0,0 +1,1575 @@
+@@ -0,0 +1,2057 @@
 +# SPDX-FileCopyrightText: Copyright (c) 2026 Flare community contributors
 +# SPDX-License-Identifier: Apache-2.0
 +
@@ -30420,15 +30458,84 @@ index 00000000..bce613f1
 +    lib.launch_hy41_router_topk16_tc_bf16.argtypes = lib.launch_hy41_router_topk16_f16.argtypes
 +    lib.launch_hy41_router_topk16_tc_bf16.restype = ctypes.c_int
 +
++    lib.launch_hy41_dfly_rope_cos_sin.argtypes = [
++        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
++        ctypes.c_int, ctypes.c_int, ctypes.c_void_p,
++    ]
++    lib.launch_hy41_dfly_rope_cos_sin.restype = ctypes.c_int
++
++    lib.launch_hy41_dfly_dual_rmsnorm_cat.argtypes = [
++        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
++        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
++        ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_float, ctypes.c_void_p,
++    ]
++    lib.launch_hy41_dfly_dual_rmsnorm_cat.restype = ctypes.c_int
++
++    lib.launch_hy41_dfly_fuse012_norm0.argtypes = [
++        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
++        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
++        ctypes.c_void_p, ctypes.c_void_p,
++        ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_float, ctypes.c_void_p,
++    ]
++    lib.launch_hy41_dfly_fuse012_norm0.restype = ctypes.c_int
++
++    lib.launch_hy41_dfly_qa_kv_norm_rope_pack_fp8.argtypes = [
++        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
++        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
++        ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
++        ctypes.c_float, ctypes.c_float, ctypes.c_void_p,
++    ]
++    lib.launch_hy41_dfly_qa_kv_norm_rope_pack_fp8.restype = ctypes.c_int
++
++    lib.launch_hy41_dfly_post_res_rmsnorm.argtypes = [
++        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
++        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
++        ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_float, ctypes.c_float, ctypes.c_void_p,
++    ]
++    lib.launch_hy41_dfly_post_res_rmsnorm.restype = ctypes.c_int
++
++    lib.launch_hy41_dfly_lc_shortlist_argmax_conf_emb.argtypes = [
++        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
++        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
++        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
++        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
++        ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
++        ctypes.c_int, ctypes.c_int, ctypes.c_void_p,
++    ]
++    lib.launch_hy41_dfly_lc_shortlist_argmax_conf_emb.restype = ctypes.c_int
++
++    lib.launch_hy41_batch_indexer_tails_copy.argtypes = [
++        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
++        ctypes.c_int64,
++        ctypes.POINTER(ctypes.c_int32), ctypes.POINTER(ctypes.c_int32),
++        ctypes.POINTER(ctypes.c_int32), ctypes.POINTER(ctypes.c_int32),
++        ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_void_p,
++    ]
++    lib.launch_hy41_batch_indexer_tails_copy.restype = ctypes.c_int
++
++    lib.launch_hy41_mla_ring_commit_tail_batched.argtypes = [
++        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
++        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
++        ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
++        ctypes.c_int64, ctypes.c_int64, ctypes.c_void_p,
++    ]
++    lib.launch_hy41_mla_ring_commit_tail_batched.restype = ctypes.c_int
++
 +    lib.launch_hy41_paged_index_topk511_tc.argtypes = lib.launch_hy41_paged_index_topk511.argtypes
 +    lib.launch_hy41_paged_index_topk511_tc.restype = ctypes.c_int
 +
-+    lib.launch_hy41_mla_absorb_k_rope_tc_bf16_out.argtypes = lib.launch_hy41_mla_absorb_k_rope.argtypes
-+    lib.launch_hy41_mla_absorb_k_rope_tc_bf16_out.restype = ctypes.c_int
++    lib.launch_hy41_indexer_wk_wproj_tc_tf32.argtypes = [
++        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
++        ctypes.c_void_p, ctypes.c_void_p,
++        ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
++        ctypes.c_float, ctypes.c_float, ctypes.c_void_p,
++    ]
++    lib.launch_hy41_indexer_wk_wproj_tc_tf32.restype = ctypes.c_int
 +
 +    lib.launch_hy41_mla_swa512_bf16_attn_tc_h32.argtypes = [
-+        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
-+        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
++        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
++        ctypes.c_void_p, ctypes.c_void_p,
++        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
 +        ctypes.c_void_p, ctypes.c_void_p,
 +        ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
 +        ctypes.c_int64, ctypes.c_float, ctypes.c_void_p,
@@ -30438,6 +30545,9 @@ index 00000000..bce613f1
 +    lib.launch_hy41_mla_indexed_fp8_attn_tc_h32_bf16.argtypes = lib.launch_hy41_mla_indexed_fp8_attn_tc.argtypes
 +    lib.launch_hy41_mla_indexed_fp8_attn_tc_h32_bf16.restype = ctypes.c_int
 +
++    lib.launch_hy41_mla_absorb_k_rope_tc_bf16_out.argtypes = lib.launch_hy41_mla_absorb_k_rope.argtypes
++    lib.launch_hy41_mla_absorb_k_rope_tc_bf16_out.restype = ctypes.c_int
++
 +    lib.launch_hy41_mla_expand_v_gate_prehad128_tc_bf16.argtypes = [
 +        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
 +        ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_void_p,
@@ -30446,6 +30556,36 @@ index 00000000..bce613f1
 +
 +    lib.launch_hy41_pre_had128_multi3_bf16_out.argtypes = lib.launch_hy41_pre_had128_multi3_bf16.argtypes
 +    lib.launch_hy41_pre_had128_multi3_bf16_out.restype = ctypes.c_int
++
++    lib.launch_hy41_swiglu_pre_had128_bf16_out.argtypes = lib.launch_hy41_swiglu_pre_had128_bf16.argtypes
++    lib.launch_hy41_swiglu_pre_had128_bf16_out.restype = ctypes.c_int
++
++    lib.launch_hy41_prefill_rmsnorm_prehad128_1024_bf16.argtypes = [
++        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
++        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
++        ctypes.c_int, ctypes.c_float, ctypes.c_void_p,
++    ]
++    lib.launch_hy41_prefill_rmsnorm_prehad128_1024_bf16.restype = ctypes.c_int
++
++    lib.launch_hy41_prefill_ihc_sandwich_768f4.argtypes = [
++        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
++        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
++        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
++        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
++        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
++        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
++        ctypes.c_int, ctypes.c_int,
++        ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_float,
++        ctypes.c_void_p,
++    ]
++    lib.launch_hy41_prefill_ihc_sandwich_768f4.restype = ctypes.c_int
++
++    lib.launch_hy41_vocab_argmax_f32_ticket.argtypes = [
++        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
++        ctypes.c_void_p, ctypes.c_void_p,
++        ctypes.c_int, ctypes.c_int, ctypes.c_void_p,
++    ]
++    lib.launch_hy41_vocab_argmax_f32_ticket.restype = ctypes.c_int
 +
 +    return lib
 +
@@ -30472,10 +30612,14 @@ index 00000000..bce613f1
 +        so_path = _compile_cached(cache_root, arch, _source_digest())
 +        lib = _configure_signatures(ctypes.CDLL(so_path))
 +        _LOADED_LIBS[key] = lib
-+    # Pre-allocate persistent Split-K MLA scratch once before CUDA graph capture (32 MiB max).
++    # Pre-allocate persistent Split-K MLA scratch and L2-hot SWA BF16 KV unpack buffer once before capture.
 +    _get_ws(dev, "mla_sk_o", 64 * 256 * 512, torch.float32)
 +    _get_ws(dev, "mla_sk_m", 64 * 256, torch.float32)
 +    _get_ws(dev, "mla_sk_l", 64 * 256, torch.float32)
++    _get_ws(dev, "swa_kv_bf16", (511 + 4096) * 576, torch.bfloat16)
++    _get_ws(dev, "argmax_part_val", 16 * 128, torch.float32)
++    _get_ws(dev, "argmax_part_idx", 16 * 128, torch.int32)
++    _get_zero_ws(dev, "argmax_ticket", 64, torch.int32)
 +    return lib
 +
 +
@@ -30494,6 +30638,22 @@ index 00000000..bce613f1
 +            buf = persistent_empty((numel,), dtype, device)
 +        except Exception:
 +            buf = torch.empty((numel,), dtype=dtype, device=device)
++        _WS_CACHE[key] = buf
++    return buf[:numel]
++
++
++def _get_zero_ws(device: torch.device, name: str, numel: int, dtype: torch.dtype) -> torch.Tensor:
++    dev_idx = 0 if device.index is None else int(device.index)
++    key = (dev_idx, f"zero_{name}")
++    buf = _WS_CACHE.get(key)
++    if buf is None or buf.numel() < numel or buf.dtype != dtype:
++        try:
++            from ignition.preparation.persistent import persistent_empty
++
++            buf = persistent_empty((numel,), dtype, device)
++        except Exception:
++            buf = torch.empty((numel,), dtype=dtype, device=device)
++        buf.zero_()
 +        _WS_CACHE[key] = buf
 +    return buf[:numel]
 +
@@ -30756,8 +30916,9 @@ index 00000000..bce613f1
 +    sin_buf: torch.Tensor,
 +    *,
 +    use_tc: bool = True,
++    out_bf16: bool = False,
 +) -> tuple[torch.Tensor, torch.Tensor]:
-+    """Multi-row absorbed-K projection + Q interleaved RoPE -> ``(q_lat [B,S,H,512], q_rot [B,S,H,64])`` FP32."""
++    """Multi-row absorbed-K projection + Q interleaved RoPE -> ``(q_lat [B,S,H,512], q_rot [B,S,H,64])``."""
 +    b, s, h, d = q_all.shape
 +    assert d == 256
 +    m = b * s
@@ -30769,9 +30930,27 @@ index 00000000..bce613f1
 +        w_is_bf16 = True
 +    cos_c = _as_contig(cos_buf, torch.float32)
 +    sin_c = _as_contig(sin_buf, torch.float32)
++    lib = prepare_hy41_fast_ops(dev)
++    if out_bf16 and use_tc and m > 32:
++        q_lat = torch.empty((b, s, h, 512), dtype=torch.bfloat16, device=dev)
++        q_rot = torch.empty((b, s, h, 64), dtype=torch.bfloat16, device=dev)
++        rc = lib.launch_hy41_mla_absorb_k_rope_tc_bf16_out(
++            q_c.data_ptr(),
++            w_c.data_ptr(),
++            cos_c.data_ptr(),
++            sin_c.data_ptr(),
++            q_lat.data_ptr(),
++            q_rot.data_ptr(),
++            m,
++            h,
++            1 if w_is_bf16 else 0,
++            _stream_ptr(dev),
++        )
++        if rc != 0:
++            raise RuntimeError(f"launch_hy41_mla_absorb_k_rope_tc_bf16_out failed with status {rc}")
++        return q_lat, q_rot
 +    q_lat = torch.empty((b, s, h, 512), dtype=torch.float32, device=dev)
 +    q_rot = torch.empty((b, s, h, 64), dtype=torch.float32, device=dev)
-+    lib = prepare_hy41_fast_ops(dev)
 +    launcher = lib.launch_hy41_mla_absorb_k_rope_tc if (use_tc and m > 16) else lib.launch_hy41_mla_absorb_k_rope
 +    rc = launcher(
 +        q_c.data_ptr(),
@@ -30788,6 +30967,42 @@ index 00000000..bce613f1
 +    if rc != 0:
 +        raise RuntimeError(f"launch_hy41_mla_absorb_k_rope failed with status {rc}")
 +    return q_lat, q_rot
++
++
++def fused_mla_expand_v_gate_prehad128_bf16(
++    lat_out: torch.Tensor,
++    kv_b_w: torch.Tensor,
++    gate: torch.Tensor | None,
++    o_suh: torch.Tensor,
++) -> torch.Tensor:
++    """Fused N_BLK=128 V-expansion + sigmoid(gate) + o_proj.suh + FWHT128 -> ``[B*S, H*256]`` BF16."""
++    b, s, h, r = lat_out.shape
++    assert r == 512
++    m = b * s
++    dev = lat_out.device
++    w_is_bf16 = kv_b_w.dtype == torch.bfloat16
++    l_c = _as_contig(lat_out, torch.bfloat16)
++    w_c = kv_b_w if (kv_b_w.dtype in (torch.bfloat16, torch.float16) and kv_b_w.is_contiguous()) else (kv_b_w.contiguous() if kv_b_w.dtype in (torch.bfloat16, torch.float16) else kv_b_w.to(torch.bfloat16).contiguous())
++    if w_c.dtype == torch.bfloat16:
++        w_is_bf16 = True
++    g_c = _as_contig(gate, torch.bfloat16) if gate is not None else None
++    suh_c = _as_contig(o_suh, torch.float16)
++    out = torch.empty((m, h * 256), dtype=torch.bfloat16, device=dev)
++    lib = prepare_hy41_fast_ops(dev)
++    rc = lib.launch_hy41_mla_expand_v_gate_prehad128_tc_bf16(
++        l_c.data_ptr(),
++        w_c.data_ptr(),
++        0 if g_c is None else g_c.data_ptr(),
++        suh_c.data_ptr(),
++        out.data_ptr(),
++        m,
++        h,
++        1 if w_is_bf16 else 0,
++        _stream_ptr(dev),
++    )
++    if rc != 0:
++        raise RuntimeError(f"launch_hy41_mla_expand_v_gate_prehad128_tc_bf16 failed with status {rc}")
++    return out
 +
 +
 +def fused_mla_expand_v_gate(
@@ -30839,14 +31054,13 @@ index 00000000..bce613f1
 +    win: int = 512,
 +    scaling: float,
 +    use_tc: bool = True,
++    use_h32: bool = True,
 +) -> torch.Tensor:
 +    """Canonical-order FP8 absorbed-MLA SWA-512 sink attention -> ``[B, S, H, 512]`` BF16."""
 +    if ring.ndim != 3 or ring.stride(1) != 656 or ring.stride(2) != 1:
 +        raise ValueError(f"SWA ring must have strides (*, 656, 1), got {ring.stride()}")
 +    b, s, h, _ = q_lat.shape
 +    dev = q_lat.device
-+    ql_c = _as_contig(q_lat, torch.float32)
-+    qr_c = _as_contig(q_rot, torch.float32)
 +    sk_c = _as_contig(sinks, torch.float32)
 +    cp_c = None if cur_packed is None else (cur_packed if cur_packed.is_contiguous() else cur_packed.contiguous())
 +    ss_c = _as_contig(state_slot, torch.int64)
@@ -30855,6 +31069,28 @@ index 00000000..bce613f1
 +    lat_out = torch.empty((b, s, h, 512), dtype=torch.bfloat16, device=dev)
 +    lib = prepare_hy41_fast_ops(dev)
 +    st = _stream_ptr(dev)
++    if use_tc and use_h32 and s > 32 and (h & 31) == 0 and q_lat.dtype == torch.bfloat16 and q_rot.dtype == torch.bfloat16:
++        ql_b = q_lat if q_lat.is_contiguous() else q_lat.contiguous()
++        qr_b = q_rot if q_rot.is_contiguous() else q_rot.contiguous()
++        kv_ws = _get_ws(dev, "swa_kv_bf16", b * ((int(win) - 1) + s) * 576, torch.bfloat16)
++        rc = lib.launch_hy41_mla_swa512_bf16_attn_tc_h32(
++            ql_b.data_ptr(),
++            qr_b.data_ptr(),
++            sk_c.data_ptr(),
++            ring.data_ptr(),
++            0 if cp_c is None else cp_c.data_ptr(),
++            ss_c.data_ptr(),
++            sp_c.data_ptr(),
++            act_c.data_ptr(),
++            kv_ws.data_ptr(),
++            lat_out.data_ptr(),
++            b, s, 0, s, h, int(win), int(ring.stride(0)), float(scaling), st,
++        )
++        if rc != 0:
++            raise RuntimeError(f"launch_hy41_mla_swa512_bf16_attn_tc_h32 failed with status {rc}")
++        return lat_out
++    ql_c = _as_contig(q_lat, torch.float32)
++    qr_c = _as_contig(q_rot, torch.float32)
 +    if use_tc and s >= 16 and (h & 15) == 0:
 +        rc = lib.launch_hy41_mla_swa512_fp8_attn_tc(
 +            ql_c.data_ptr(),
@@ -30931,6 +31167,7 @@ index 00000000..bce613f1
 +    page_tokens: int = 128,
 +    scaling: float,
 +    use_tc: bool = True,
++    use_h32: bool = True,
 +) -> torch.Tensor:
 +    """Canonical-order FP8 absorbed-MLA indexed sparse sink attention -> ``[B, S, H, 512]`` BF16."""
 +    if not pages.is_contiguous():
@@ -30940,8 +31177,6 @@ index 00000000..bce613f1
 +    num_pages = int(pages.shape[0])
 +    max_logical_pages = int(page_tables.shape[1])
 +    dev = q_lat.device
-+    ql_c = _as_contig(q_lat, torch.float32)
-+    qr_c = _as_contig(q_rot, torch.float32)
 +    sk_c = _as_contig(sinks, torch.float32)
 +    sel_c = _as_contig(sel_indices, torch.int32)
 +    pt_c = _as_contig(page_tables, torch.int32)
@@ -30951,6 +31186,30 @@ index 00000000..bce613f1
 +    lat_out = torch.empty((b, s, h, 512), dtype=torch.bfloat16, device=dev)
 +    lib = prepare_hy41_fast_ops(dev)
 +    st = _stream_ptr(dev)
++    if use_tc and use_h32 and s > 32 and (h & 31) == 0 and q_lat.dtype == torch.bfloat16 and q_rot.dtype == torch.bfloat16:
++        ql_b = q_lat if q_lat.is_contiguous() else q_lat.contiguous()
++        qr_b = q_rot if q_rot.is_contiguous() else q_rot.contiguous()
++        rc = lib.launch_hy41_mla_indexed_fp8_attn_tc_h32_bf16(
++            ql_b.data_ptr(),
++            qr_b.data_ptr(),
++            sk_c.data_ptr(),
++            sel_c.data_ptr(),
++            pages.data_ptr(),
++            pt_c.data_ptr(),
++            sf_c.data_ptr(),
++            act_c.data_ptr(),
++            0 if bp_c is None else bp_c.data_ptr(),
++            lat_out.data_ptr(),
++            b, s, 0, s, h, k_sel,
++            1 if sel_shared_s else 0,
++            1 if blk_causal else 0,
++            int(page_tokens), max_logical_pages, num_pages, float(scaling), st,
++        )
++        if rc != 0:
++            raise RuntimeError(f"launch_hy41_mla_indexed_fp8_attn_tc_h32_bf16 failed with status {rc}")
++        return lat_out
++    ql_c = _as_contig(q_lat, torch.float32)
++    qr_c = _as_contig(q_rot, torch.float32)
 +    if use_tc and s >= 16 and (h & 15) == 0:
 +        rc = lib.launch_hy41_mla_indexed_fp8_attn_tc(
 +            ql_c.data_ptr(),
@@ -31032,6 +31291,7 @@ index 00000000..bce613f1
 +    active: torch.Tensor,
 +    score_groups: int,
 +    groups_per_page: int,
++    use_tc_q16: bool = True,
 +) -> torch.Tensor:
 +    """Deterministic sparse paged IndexPool top-511 selector -> ``[B, S, 2048]`` int32."""
 +    if not idx_pages_bf16.is_contiguous():
@@ -31051,7 +31311,7 @@ index 00000000..bce613f1
 +    og_c = own_group.to(torch.int64).contiguous()
 +    act_c = active.to(torch.int8).contiguous()
 +    lib = prepare_hy41_fast_ops(dev)
-+    launcher = lib.launch_hy41_paged_index_topk511_tc if s >= 16 else lib.launch_hy41_paged_index_topk511
++    launcher = lib.launch_hy41_paged_index_topk511_tc if (use_tc_q16 and s > 32) else lib.launch_hy41_paged_index_topk511
 +    rc = launcher(
 +        qi_c.data_ptr(),
 +        wi_c.data_ptr(),
@@ -31074,231 +31334,6 @@ index 00000000..bce613f1
 +    if rc != 0:
 +        raise RuntimeError(f"launch_hy41_paged_index_topk511 failed with status {rc}")
 +    return sel_out
-+
-+
-+def fused_mla_absorb_k_rope_bf16(
-+    q_all: torch.Tensor,
-+    kv_b_w: torch.Tensor,
-+    cos_buf: torch.Tensor,
-+    sin_buf: torch.Tensor,
-+) -> tuple[torch.Tensor, torch.Tensor]:
-+    """Prefill absorbed-K TC projection + Q interleaved RoPE -> ``(q_lat [B,S,H,512], q_rot [B,S,H,64])`` BF16."""
-+    b, s, h, d = q_all.shape
-+    assert d == 256
-+    m = b * s
-+    dev = q_all.device
-+    w_c = kv_b_w if (kv_b_w.dtype in (torch.bfloat16, torch.float16) and kv_b_w.is_contiguous()) else (
-+        kv_b_w.contiguous() if kv_b_w.dtype in (torch.bfloat16, torch.float16) else kv_b_w.to(torch.bfloat16).contiguous()
-+    )
-+    w_is_bf16 = w_c.dtype == torch.bfloat16
-+    q_c = _as_contig(q_all, torch.bfloat16)
-+    cos_c = _as_contig(cos_buf, torch.float32)
-+    sin_c = _as_contig(sin_buf, torch.float32)
-+    q_lat = torch.empty((b, s, h, 512), dtype=torch.bfloat16, device=dev)
-+    q_rot = torch.empty((b, s, h, 64), dtype=torch.bfloat16, device=dev)
-+    lib = prepare_hy41_fast_ops(dev)
-+    rc = lib.launch_hy41_mla_absorb_k_rope_tc_bf16_out(
-+        q_c.data_ptr(),
-+        w_c.data_ptr(),
-+        cos_c.data_ptr(),
-+        sin_c.data_ptr(),
-+        q_lat.data_ptr(),
-+        q_rot.data_ptr(),
-+        m,
-+        h,
-+        1 if w_is_bf16 else 0,
-+        _stream_ptr(dev),
-+    )
-+    if rc != 0:
-+        raise RuntimeError(f"launch_hy41_mla_absorb_k_rope_tc_bf16_out failed with status {rc}")
-+    return q_lat, q_rot
-+
-+
-+def fused_mla_swa512_bf16_attn_h32(
-+    q_lat_bf16: torch.Tensor,
-+    q_rot_bf16: torch.Tensor,
-+    sinks: torch.Tensor,
-+    ring: torch.Tensor,
-+    *,
-+    cur_packed: torch.Tensor | None,
-+    state_slot: torch.Tensor,
-+    start_pos: torch.Tensor,
-+    active: torch.Tensor,
-+    win: int = 512,
-+    scaling: float,
-+) -> torch.Tensor:
-+    """Native BF16 H_GRP=32 TC SWA-512 sink attention -> ``[B, S, H, 512]`` BF16."""
-+    if ring.ndim != 3 or ring.stride(1) != 656 or ring.stride(2) != 1:
-+        raise ValueError(f"SWA ring must have strides (*, 656, 1), got {ring.stride()}")
-+    b, s, h, _ = q_lat_bf16.shape
-+    dev = q_lat_bf16.device
-+    ql_c = _as_contig(q_lat_bf16, torch.bfloat16)
-+    qr_c = _as_contig(q_rot_bf16, torch.bfloat16)
-+    sk_c = _as_contig(sinks, torch.float32)
-+    cp_c = None if cur_packed is None else (cur_packed if cur_packed.is_contiguous() else cur_packed.contiguous())
-+    ss_c = _as_contig(state_slot, torch.int64)
-+    sp_c = _as_contig(start_pos, torch.int64)
-+    act_c = _as_contig(active, torch.int8)
-+    kv_ws = _get_ws(dev, "swa512_kv_bf16_ws", b * ((int(win) - 1) + s) * 576, torch.bfloat16)
-+    lat_out = torch.empty((b, s, h, 512), dtype=torch.bfloat16, device=dev)
-+    lib = prepare_hy41_fast_ops(dev)
-+    rc = lib.launch_hy41_mla_swa512_bf16_attn_tc_h32(
-+        ql_c.data_ptr(),
-+        qr_c.data_ptr(),
-+        sk_c.data_ptr(),
-+        ring.data_ptr(),
-+        0 if cp_c is None else cp_c.data_ptr(),
-+        ss_c.data_ptr(),
-+        sp_c.data_ptr(),
-+        act_c.data_ptr(),
-+        kv_ws.data_ptr(),
-+        lat_out.data_ptr(),
-+        b,
-+        s,
-+        0,
-+        s,
-+        h,
-+        int(win),
-+        int(ring.stride(0)),
-+        float(scaling),
-+        _stream_ptr(dev),
-+    )
-+    if rc != 0:
-+        raise RuntimeError(f"launch_hy41_mla_swa512_bf16_attn_tc_h32 failed with status {rc}")
-+    return lat_out
-+
-+
-+def fused_mla_indexed_fp8_attn_h32_bf16(
-+    q_lat_bf16: torch.Tensor,
-+    q_rot_bf16: torch.Tensor,
-+    sinks: torch.Tensor,
-+    sel_indices: torch.Tensor,
-+    pages: torch.Tensor,
-+    page_tables: torch.Tensor,
-+    *,
-+    safe_slot: torch.Tensor,
-+    active: torch.Tensor,
-+    blk_packed: torch.Tensor | None = None,
-+    sel_shared_s: bool = False,
-+    blk_causal: bool = True,
-+    page_tokens: int = 128,
-+    scaling: float,
-+) -> torch.Tensor:
-+    """Native BF16 H_GRP=32 TC indexed sparse FP8 sink attention -> ``[B, S, H, 512]`` BF16."""
-+    if not pages.is_contiguous():
-+        raise ValueError("indexed latent pages must be contiguous")
-+    b, s, h, _ = q_lat_bf16.shape
-+    k_sel = int(sel_indices.shape[-1])
-+    num_pages = int(pages.shape[0])
-+    max_logical_pages = int(page_tables.shape[1])
-+    dev = q_lat_bf16.device
-+    ql_c = _as_contig(q_lat_bf16, torch.bfloat16)
-+    qr_c = _as_contig(q_rot_bf16, torch.bfloat16)
-+    sk_c = _as_contig(sinks, torch.float32)
-+    sel_c = _as_contig(sel_indices, torch.int32)
-+    pt_c = _as_contig(page_tables, torch.int32)
-+    sf_c = _as_contig(safe_slot, torch.int64)
-+    act_c = _as_contig(active, torch.int8)
-+    bp_c = None if blk_packed is None else (blk_packed if blk_packed.is_contiguous() else blk_packed.contiguous())
-+    lat_out = torch.empty((b, s, h, 512), dtype=torch.bfloat16, device=dev)
-+    lib = prepare_hy41_fast_ops(dev)
-+    rc = lib.launch_hy41_mla_indexed_fp8_attn_tc_h32_bf16(
-+        ql_c.data_ptr(),
-+        qr_c.data_ptr(),
-+        sk_c.data_ptr(),
-+        sel_c.data_ptr(),
-+        pages.data_ptr(),
-+        pt_c.data_ptr(),
-+        sf_c.data_ptr(),
-+        act_c.data_ptr(),
-+        0 if bp_c is None else bp_c.data_ptr(),
-+        lat_out.data_ptr(),
-+        b,
-+        s,
-+        0,
-+        s,
-+        h,
-+        k_sel,
-+        1 if sel_shared_s else 0,
-+        1 if blk_causal else 0,
-+        int(page_tokens),
-+        max_logical_pages,
-+        num_pages,
-+        float(scaling),
-+        _stream_ptr(dev),
-+    )
-+    if rc != 0:
-+        raise RuntimeError(f"launch_hy41_mla_indexed_fp8_attn_tc_h32_bf16 failed with status {rc}")
-+    return lat_out
-+
-+
-+def fused_mla_expand_v_gate_prehad128_bf16(
-+    lat_out: torch.Tensor,
-+    kv_b_w: torch.Tensor,
-+    gate: torch.Tensor | None,
-+    o_suh: torch.Tensor,
-+) -> torch.Tensor:
-+    """Fused V-expansion + sigmoid(gate) + o_proj pre-Hadamard-128 -> ``[M, H*256]`` BF16."""
-+    b, s, h, _ = lat_out.shape
-+    m = b * s
-+    dev = lat_out.device
-+    w_c = kv_b_w if (kv_b_w.dtype in (torch.bfloat16, torch.float16) and kv_b_w.is_contiguous()) else (
-+        kv_b_w.contiguous() if kv_b_w.dtype in (torch.bfloat16, torch.float16) else kv_b_w.to(torch.bfloat16).contiguous()
-+    )
-+    w_is_bf16 = w_c.dtype == torch.bfloat16
-+    l_c = _as_contig(lat_out, torch.bfloat16)
-+    g_c = None if gate is None else _as_contig(gate, torch.bfloat16)
-+    s_c = _as_contig(o_suh, torch.float16)
-+    out = torch.empty((m, h * 256), dtype=torch.bfloat16, device=dev)
-+    lib = prepare_hy41_fast_ops(dev)
-+    rc = lib.launch_hy41_mla_expand_v_gate_prehad128_tc_bf16(
-+        l_c.data_ptr(),
-+        w_c.data_ptr(),
-+        0 if g_c is None else g_c.data_ptr(),
-+        s_c.data_ptr(),
-+        out.data_ptr(),
-+        m,
-+        h,
-+        1 if w_is_bf16 else 0,
-+        _stream_ptr(dev),
-+    )
-+    if rc != 0:
-+        raise RuntimeError(f"launch_hy41_mla_expand_v_gate_prehad128_tc_bf16 failed with status {rc}")
-+    return out
-+
-+
-+def fused_pre_had128_multi3_bf16_out(
-+    x: torch.Tensor,
-+    suh0: torch.Tensor,
-+    suh1: torch.Tensor | None = None,
-+    suh2: torch.Tensor | None = None,
-+) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor | None]:
-+    """Single-read multi-projection pre-Hadamard-128 emitting BF16 directly for zero-cast cuBLASLt."""
-+    dev = x.device
-+    x2d = _as_contig(x.reshape(-1, x.shape[-1]), torch.bfloat16)
-+    m, k = int(x2d.shape[0]), int(x2d.shape[1])
-+    s0 = _as_contig(suh0, torch.float16)
-+    s1 = None if suh1 is None else _as_contig(suh1, torch.float16)
-+    s2 = None if suh2 is None else _as_contig(suh2, torch.float16)
-+    o0 = torch.empty((m, k), dtype=torch.bfloat16, device=dev)
-+    o1 = None if s1 is None else torch.empty((m, k), dtype=torch.bfloat16, device=dev)
-+    o2 = None if s2 is None else torch.empty((m, k), dtype=torch.bfloat16, device=dev)
-+    lib = prepare_hy41_fast_ops(dev)
-+    rc = lib.launch_hy41_pre_had128_multi3_bf16_out(
-+        x2d.data_ptr(),
-+        s0.data_ptr(),
-+        0 if s1 is None else s1.data_ptr(),
-+        0 if s2 is None else s2.data_ptr(),
-+        o0.data_ptr(),
-+        0 if o1 is None else o1.data_ptr(),
-+        0 if o2 is None else o2.data_ptr(),
-+        m,
-+        k,
-+        _stream_ptr(dev),
-+    )
-+    if rc != 0:
-+        raise RuntimeError(f"launch_hy41_pre_had128_multi3_bf16_out failed with status {rc}")
-+    return o0, o1, o2
 +
 +
 +def fused_dense_gemv(
@@ -31408,8 +31443,10 @@ index 00000000..bce613f1
 +    suh0: torch.Tensor,
 +    suh1: torch.Tensor,
 +    suh2: torch.Tensor | None = None,
++    *,
++    out_bf16: bool = False,
 +) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
-+    """Read BF16 ``x`` once and emit 2 or 3 Hadamard-128 rotated FP16 buffers bit-identical to pre_had128."""
++    """Read BF16 ``x`` once and emit 2 or 3 Hadamard-128 rotated FP16 or BF16 buffers."""
 +    k = int(x.shape[-1])
 +    m = x.numel() // k
 +    dev = x.device
@@ -31417,11 +31454,13 @@ index 00000000..bce613f1
 +    s0 = _as_contig(suh0, torch.float16)
 +    s1 = _as_contig(suh1, torch.float16)
 +    s2 = _as_contig(suh2, torch.float16) if suh2 is not None else None
-+    o0 = torch.empty((m, k), dtype=torch.float16, device=dev)
-+    o1 = torch.empty((m, k), dtype=torch.float16, device=dev)
-+    o2 = torch.empty((m, k), dtype=torch.float16, device=dev) if s2 is not None else None
++    out_dt = torch.bfloat16 if out_bf16 else torch.float16
++    o0 = torch.empty((m, k), dtype=out_dt, device=dev)
++    o1 = torch.empty((m, k), dtype=out_dt, device=dev)
++    o2 = torch.empty((m, k), dtype=out_dt, device=dev) if s2 is not None else None
 +    lib = prepare_hy41_fast_ops(dev)
-+    rc = lib.launch_hy41_pre_had128_multi3_bf16(
++    launcher = lib.launch_hy41_pre_had128_multi3_bf16_out if out_bf16 else lib.launch_hy41_pre_had128_multi3_bf16
++    rc = launcher(
 +        x_c.data_ptr(),
 +        s0.data_ptr(),
 +        s1.data_ptr(),
@@ -31442,17 +31481,20 @@ index 00000000..bce613f1
 +    gate: torch.Tensor,
 +    up: torch.Tensor,
 +    suh: torch.Tensor,
++    *,
++    out_bf16: bool = False,
 +) -> torch.Tensor:
-+    """Fused ``silu(gate) * up`` (BF16) + pre-Hadamard-128 (FP16) in a single launch."""
++    """Fused ``silu(gate) * up`` (BF16) + pre-Hadamard-128 (FP16 or BF16) in a single launch."""
 +    k = int(gate.shape[-1])
 +    m = gate.numel() // k
 +    dev = gate.device
 +    g_c = gate.reshape(m, k).to(torch.bfloat16).contiguous()
 +    u_c = up.reshape(m, k).to(torch.bfloat16).contiguous()
 +    s_c = suh.to(torch.float16).contiguous()
-+    out = torch.empty((m, k), dtype=torch.float16, device=dev)
++    out = torch.empty((m, k), dtype=torch.bfloat16 if out_bf16 else torch.float16, device=dev)
 +    lib = prepare_hy41_fast_ops(dev)
-+    rc = lib.launch_hy41_swiglu_pre_had128_bf16(
++    launcher = lib.launch_hy41_swiglu_pre_had128_bf16_out if out_bf16 else lib.launch_hy41_swiglu_pre_had128_bf16
++    rc = launcher(
 +        g_c.data_ptr(),
 +        u_c.data_ptr(),
 +        s_c.data_ptr(),
@@ -31464,6 +31506,106 @@ index 00000000..bce613f1
 +    if rc != 0:
 +        raise RuntimeError(f"launch_hy41_swiglu_pre_had128_bf16 failed with status {rc}")
 +    return out
++
++
++def fused_prefill_rmsnorm_prehad128_1024_bf16(
++    x_in: torch.Tensor,
++    ln_w: torch.Tensor,
++    suh0: torch.Tensor,
++    *,
++    suh1: torch.Tensor | None = None,
++    need_norm_out: bool = False,
++    rms_eps: float = 1e-5,
++) -> tuple[torch.Tensor | None, torch.Tensor, torch.Tensor | None]:
++    """Fused D=1024 RMSNorm + pre-Hadamard-128 -> BF16 (``q_a_layernorm + q_b/wq_b pre_had128``)."""
++    orig_lead = x_in.shape[:-1]
++    t = x_in.numel() // 1024
++    dev = x_in.device
++    x_c = _as_contig(x_in.reshape(t, 1024), torch.bfloat16)
++    w_c = _as_contig(ln_w, torch.bfloat16)
++    s0 = _as_contig(suh0, torch.float16)
++    s1 = _as_contig(suh1, torch.float16) if suh1 is not None else None
++    norm_out = torch.empty((t, 1024), dtype=torch.bfloat16, device=dev) if need_norm_out else None
++    rot0 = torch.empty((t, 1024), dtype=torch.bfloat16, device=dev)
++    rot1 = torch.empty((t, 1024), dtype=torch.bfloat16, device=dev) if s1 is not None else None
++    lib = prepare_hy41_fast_ops(dev)
++    rc = lib.launch_hy41_prefill_rmsnorm_prehad128_1024_bf16(
++        x_c.data_ptr(), w_c.data_ptr(), s0.data_ptr(), 0 if s1 is None else s1.data_ptr(),
++        0 if norm_out is None else norm_out.data_ptr(), rot0.data_ptr(), 0 if rot1 is None else rot1.data_ptr(),
++        t, float(rms_eps), _stream_ptr(dev),
++    )
++    if rc != 0:
++        raise RuntimeError(f"launch_hy41_prefill_rmsnorm_prehad128_1024_bf16 failed with status {rc}")
++    return (None if norm_out is None else norm_out.reshape(*orig_lead, 1024)), rot0, rot1
++
++
++def fused_prefill_ihc_sandwich_3072(
++    residual: torch.Tensor,
++    a_bf16: torch.Tensor,
++    cur_ln_w: torch.Tensor,
++    cur_post_w: torch.Tensor,
++    next_fn_w: torch.Tensor,
++    next_base_w: torch.Tensor,
++    next_scale_w: torch.Tensor,
++    next_ln_w: torch.Tensor,
++    *,
++    other_bf16: torch.Tensor | None = None,
++    active_mask: torch.Tensor | None = None,
++    suh0: torch.Tensor | None = None,
++    suh1: torch.Tensor | None = None,
++    suh2: torch.Tensor | None = None,
++    cur_rms_eps: float = 1e-5,
++    next_hc_eps: float = 1e-6,
++    next_hc_mag: float = 2.0,
++    next_rms_eps: float = 1e-5,
++) -> tuple[
++    torch.Tensor, torch.Tensor, torch.Tensor,
++    torch.Tensor | None, torch.Tensor | None, torch.Tensor | None,
++]:
++    """Single-launch 4-in-1 prefill iHC sandwich (H=3072, 1 CTA/token, 100% row-invariant)."""
++    lead = residual.shape[:-2]
++    s_dim = int(lead[1]) if len(lead) >= 2 else 1
++    t = residual.numel() // (4 * 3072)
++    dev = residual.device
++    res_c = _as_contig(residual.reshape(t, 4, 3072), torch.float32)
++    a_c = _as_contig(a_bf16.reshape(t, 3072), torch.bfloat16)
++    b_c = _as_contig(other_bf16.reshape(t, 3072), torch.bfloat16) if other_bf16 is not None else None
++    clw_c = _as_contig(cur_ln_w, torch.bfloat16)
++    cpw_c = _as_contig(cur_post_w.reshape(t, 4), torch.float32)
++    act_c = _as_contig(active_mask.reshape(-1), torch.int8) if active_mask is not None else None
++    nfn_c = _as_contig(next_fn_w, torch.float32)
++    nb_c = _as_contig(next_base_w, torch.float32)
++    ns_c = _as_contig(next_scale_w, torch.float32)
++    nlw_c = _as_contig(next_ln_w, torch.bfloat16)
++    s0 = _as_contig(suh0, torch.float16) if suh0 is not None else None
++    s1 = _as_contig(suh1, torch.float16) if suh1 is not None else None
++    s2 = _as_contig(suh2, torch.float16) if suh2 is not None else None
++
++    out_streams = torch.empty((t, 4, 3072), dtype=torch.float32, device=dev)
++    next_post = torch.empty((t, 4), dtype=torch.float32, device=dev)
++    next_norm = torch.empty((t, 3072), dtype=torch.bfloat16, device=dev)
++    r0 = torch.empty((t, 3072), dtype=torch.bfloat16, device=dev) if s0 is not None else None
++    r1 = torch.empty((t, 3072), dtype=torch.bfloat16, device=dev) if s1 is not None else None
++    r2 = torch.empty((t, 3072), dtype=torch.bfloat16, device=dev) if s2 is not None else None
++
++    lib = prepare_hy41_fast_ops(dev)
++    rc = lib.launch_hy41_prefill_ihc_sandwich_768f4(
++        res_c.data_ptr(), a_c.data_ptr(), 0 if b_c is None else b_c.data_ptr(),
++        clw_c.data_ptr(), cpw_c.data_ptr(), 0 if act_c is None else act_c.data_ptr(),
++        nfn_c.data_ptr(), nb_c.data_ptr(), ns_c.data_ptr(), nlw_c.data_ptr(),
++        0 if s0 is None else s0.data_ptr(), 0 if s1 is None else s1.data_ptr(), 0 if s2 is None else s2.data_ptr(),
++        out_streams.data_ptr(), next_post.data_ptr(), next_norm.data_ptr(),
++        0 if r0 is None else r0.data_ptr(), 0 if r1 is None else r1.data_ptr(), 0 if r2 is None else r2.data_ptr(),
++        t, s_dim, float(cur_rms_eps), float(next_hc_eps), float(next_hc_mag), float(next_rms_eps), _stream_ptr(dev),
++    )
++    if rc != 0:
++        raise RuntimeError(f"launch_hy41_prefill_ihc_sandwich_768f4 failed with status {rc}")
++    return (
++        out_streams.reshape(*lead, 4, 3072),
++        next_post.reshape(*lead, 4),
++        next_norm.reshape(*lead, 3072),
++        r0, r1, r2,
++    )
 +
 +
 +def fused_indexer_update_pages_fp32(
@@ -31590,6 +31732,384 @@ index 00000000..bce613f1
 +    if rc != 0:
 +        raise RuntimeError(f"launch_hy41_engram_gate_combine_3072 failed with status {rc}")
 +    return out.reshape(*lead, 4, 3072)
++
++
++def fused_dfly_rope_cos_sin(
++    anchor_pos: torch.Tensor,
++    inv_freq: torch.Tensor,
++    width: int,
++) -> tuple[torch.Tensor, torch.Tensor]:
++    """Single-launch DFly2.1 RoPE (cos, sin) of shape ``[B, W, 64]`` FP32."""
++    b = int(anchor_pos.shape[0])
++    w = int(width)
++    dev = anchor_pos.device
++    ap_c = _as_contig(anchor_pos, torch.int64)
++    if_c = _as_contig(inv_freq, torch.float32)
++    cos_out = torch.empty((b, w, 64), dtype=torch.float32, device=dev)
++    sin_out = torch.empty((b, w, 64), dtype=torch.float32, device=dev)
++    lib = prepare_hy41_fast_ops(dev)
++    rc = lib.launch_hy41_dfly_rope_cos_sin(
++        ap_c.data_ptr(),
++        if_c.data_ptr(),
++        cos_out.data_ptr(),
++        sin_out.data_ptr(),
++        b,
++        w,
++        _stream_ptr(dev),
++    )
++    if rc != 0:
++        raise RuntimeError(f"launch_hy41_dfly_rope_cos_sin failed with status {rc}")
++    return cos_out, sin_out
++
++
++def fused_dfly_dual_rmsnorm_cat(
++    b_in: torch.Tensor,
++    w_a: torch.Tensor,
++    w_b: torch.Tensor,
++    *,
++    a_in: torch.Tensor | None = None,
++    embed_table: torch.Tensor | None = None,
++    token_ids: torch.Tensor | None = None,
++    return_seed_emb: bool = False,
++    eps: float = 1e-5,
++) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
++    """Fused [optional embed gather +] dual RMSNorm + concat([norm(a), norm(b)]) -> ``[B, 2*H]`` BF16."""
++    b, h = int(b_in.shape[0]), int(b_in.shape[1])
++    dev = b_in.device
++    b_c = _as_contig(b_in, torch.bfloat16)
++    wa_c = _as_contig(w_a, torch.bfloat16)
++    wb_c = _as_contig(w_b, torch.bfloat16)
++    a_c = _as_contig(a_in, torch.bfloat16) if a_in is not None else None
++    et_c = _as_contig(embed_table, torch.bfloat16) if embed_table is not None else None
++    ti_c = _as_contig(token_ids, torch.int64) if token_ids is not None else None
++    vocab_size = int(et_c.shape[0]) if et_c is not None else 0
++    seed_out = torch.empty((b, h), dtype=torch.bfloat16, device=dev) if return_seed_emb else None
++    cat_out = torch.empty((b, 2 * h), dtype=torch.bfloat16, device=dev)
++    lib = prepare_hy41_fast_ops(dev)
++    rc = lib.launch_hy41_dfly_dual_rmsnorm_cat(
++        0 if et_c is None else et_c.data_ptr(),
++        0 if ti_c is None else ti_c.data_ptr(),
++        0 if a_c is None else a_c.data_ptr(),
++        b_c.data_ptr(),
++        wa_c.data_ptr(),
++        wb_c.data_ptr(),
++        0 if seed_out is None else seed_out.data_ptr(),
++        cat_out.data_ptr(),
++        b,
++        h,
++        vocab_size,
++        float(eps),
++        _stream_ptr(dev),
++    )
++    if rc != 0:
++        raise RuntimeError(f"launch_hy41_dfly_dual_rmsnorm_cat failed with status {rc}")
++    if return_seed_emb:
++        assert seed_out is not None
++        return cat_out, seed_out
++    return cat_out
++
++
++def fused_dfly_fuse012_norm0(
++    seed_emb: torch.Tensor,
++    embed_table: torch.Tensor,
++    fused: torch.Tensor,
++    gate0: torch.Tensor,
++    gate1: torch.Tensor,
++    gate2: torch.Tensor,
++    ln0_w: torch.Tensor,
++    *,
++    block_width: int,
++    mask_token_id: int,
++    eps: float = 1e-5,
++) -> tuple[torch.Tensor, torch.Tensor]:
++    """Fused DFly2.1 fuse012 + layer-0 input_layernorm -> ``(raw_hidden [B,W,H], norm0 [B,W,H])`` BF16."""
++    b, h = int(seed_emb.shape[0]), int(seed_emb.shape[1])
++    w = int(block_width)
++    dev = seed_emb.device
++    se_c = _as_contig(seed_emb, torch.bfloat16)
++    et_c = _as_contig(embed_table, torch.bfloat16)
++    f_c = _as_contig(fused, torch.bfloat16)
++    g0_c = _as_contig(gate0, torch.float32)
++    g1_c = _as_contig(gate1, torch.float32)
++    g2_c = _as_contig(gate2, torch.float32)
++    ln_c = _as_contig(ln0_w, torch.bfloat16)
++    raw_out = torch.empty((b, w, h), dtype=torch.bfloat16, device=dev)
++    norm_out = torch.empty((b, w, h), dtype=torch.bfloat16, device=dev)
++    lib = prepare_hy41_fast_ops(dev)
++    rc = lib.launch_hy41_dfly_fuse012_norm0(
++        se_c.data_ptr(),
++        et_c.data_ptr(),
++        f_c.data_ptr(),
++        g0_c.data_ptr(),
++        g1_c.data_ptr(),
++        g2_c.data_ptr(),
++        ln_c.data_ptr(),
++        raw_out.data_ptr(),
++        norm_out.data_ptr(),
++        b,
++        w,
++        h,
++        int(mask_token_id),
++        float(eps),
++        _stream_ptr(dev),
++    )
++    if rc != 0:
++        raise RuntimeError(f"launch_hy41_dfly_fuse012_norm0 failed with status {rc}")
++    return raw_out, norm_out
++
++
++def fused_dfly_qa_kv_norm_rope_pack_fp8(
++    q_a_in: torch.Tensor,
++    q_a_ln_w: torch.Tensor,
++    kv_a_in: torch.Tensor,
++    kv_a_ln_w: torch.Tensor,
++    cos_buf: torch.Tensor,
++    sin_buf: torch.Tensor,
++    *,
++    q_eps: float = 1e-5,
++    kv_eps: float = 1e-5,
++) -> tuple[torch.Tensor, torch.Tensor]:
++    """Fused DFly2.1 q_a_layernorm + kv_a_layernorm + k_pe RoPE + FP8 pack -> ``(q_a_norm, blk_packed)``."""
++    b, w, qa_stride = int(q_a_in.shape[0]), int(q_a_in.shape[1]), int(q_a_in.shape[2])
++    qa_dim = int(q_a_ln_w.shape[0])
++    kva_stride = int(kv_a_in.shape[2])
++    dev = q_a_in.device
++    qa_c = _as_contig(q_a_in, torch.bfloat16)
++    qaw_c = _as_contig(q_a_ln_w, torch.bfloat16)
++    kva_c = _as_contig(kv_a_in, torch.bfloat16)
++    kvaw_c = _as_contig(kv_a_ln_w, torch.bfloat16)
++    cos_c = _as_contig(cos_buf, torch.float32)
++    sin_c = _as_contig(sin_buf, torch.float32)
++    qa_out = torch.empty((b, w, qa_dim), dtype=torch.bfloat16, device=dev)
++    blk_packed = torch.empty((b, w, 656), dtype=torch.uint8, device=dev)
++    lib = prepare_hy41_fast_ops(dev)
++    rc = lib.launch_hy41_dfly_qa_kv_norm_rope_pack_fp8(
++        qa_c.data_ptr(),
++        qaw_c.data_ptr(),
++        kva_c.data_ptr(),
++        kvaw_c.data_ptr(),
++        cos_c.data_ptr(),
++        sin_c.data_ptr(),
++        qa_out.data_ptr(),
++        blk_packed.data_ptr(),
++        b,
++        w,
++        qa_dim,
++        qa_stride,
++        kva_stride,
++        float(q_eps),
++        float(kv_eps),
++        _stream_ptr(dev),
++    )
++    if rc != 0:
++        raise RuntimeError(f"launch_hy41_dfly_qa_kv_norm_rope_pack_fp8 failed with status {rc}")
++    return qa_out, blk_packed
++
++
++def fused_dfly_post_res_rmsnorm(
++    hidden_in: torch.Tensor,
++    sub_in: torch.Tensor,
++    next_ln_w: torch.Tensor,
++    *,
++    post_ln_w: torch.Tensor | None = None,
++    active_mask: torch.Tensor | None = None,
++    return_residual: bool = True,
++    post_eps: float = 1e-5,
++    next_eps: float = 1e-5,
++) -> tuple[torch.Tensor | None, torch.Tensor]:
++    """Fused [optional post_proj_norm +] active-masked residual add + next RMSNorm."""
++    b, w, h = int(hidden_in.shape[0]), int(hidden_in.shape[1]), int(hidden_in.shape[2])
++    t = b * w
++    dev = hidden_in.device
++    hi_c = _as_contig(hidden_in.reshape(t, h), torch.bfloat16)
++    si_c = _as_contig(sub_in.reshape(t, h), torch.bfloat16)
++    pw_c = _as_contig(post_ln_w, torch.bfloat16) if post_ln_w is not None else None
++    nw_c = _as_contig(next_ln_w, torch.bfloat16)
++    act_c = _as_contig(active_mask.reshape(b), torch.int8) if active_mask is not None else None
++    h_out = torch.empty((b, w, h), dtype=torch.bfloat16, device=dev) if return_residual else None
++    norm_out = torch.empty((b, w, h), dtype=torch.bfloat16, device=dev)
++    lib = prepare_hy41_fast_ops(dev)
++    rc = lib.launch_hy41_dfly_post_res_rmsnorm(
++        hi_c.data_ptr(),
++        si_c.data_ptr(),
++        0 if pw_c is None else pw_c.data_ptr(),
++        nw_c.data_ptr(),
++        0 if act_c is None else act_c.data_ptr(),
++        0 if h_out is None else h_out.data_ptr(),
++        norm_out.data_ptr(),
++        t,
++        w,
++        h,
++        float(post_eps),
++        float(next_eps),
++        _stream_ptr(dev),
++    )
++    if rc != 0:
++        raise RuntimeError(f"launch_hy41_dfly_post_res_rmsnorm failed with status {rc}")
++    return h_out, norm_out
++
++
++def fused_dfly_lc_shortlist_argmax_conf_emb(
++    shortlist_vals: torch.Tensor,
++    shortlist_ids: torch.Tensor,
++    lc_out_w: torch.Tensor,
++    low_rank_raw: torch.Tensor,
++    slot_scale_arr: torch.Tensor,
++    slot_hidden: torch.Tensor,
++    conf_w: torch.Tensor,
++    conf_b: torch.Tensor | None,
++    *,
++    embed_table: torch.Tensor | None = None,
++    vocab_size: int,
++    slot_idx: int,
++    conf_with_lc: bool = True,
++) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None]:
++    """Fused LC slot_scale + shortlist delta + argmax + confidence head + optional next_emb."""
++    b, k = int(shortlist_vals.shape[0]), int(shortlist_vals.shape[1])
++    h = int(slot_hidden.shape[1])
++    out_w_rows = int(lc_out_w.shape[0])
++    dev = shortlist_vals.device
++    sv_c = _as_contig(shortlist_vals, torch.float32)
++    si_c = _as_contig(shortlist_ids, torch.int64)
++    lw_c = _as_contig(lc_out_w, torch.bfloat16)
++    lr_c = _as_contig(low_rank_raw, torch.float32)
++    ss_c = _as_contig(slot_scale_arr, torch.float32)
++    sh_c = _as_contig(slot_hidden, torch.bfloat16)
++    cw_c = _as_contig(conf_w.reshape(-1), torch.float32)
++    cb_c = _as_contig(conf_b.reshape(-1), torch.float32) if conf_b is not None else None
++    et_c = _as_contig(embed_table, torch.bfloat16) if embed_table is not None else None
++    out_tok = torch.empty((b,), dtype=torch.int64, device=dev)
++    out_logit = torch.empty((b,), dtype=torch.float32, device=dev)
++    out_prob = torch.empty((b,), dtype=torch.float32, device=dev)
++    next_emb = torch.empty((b, h), dtype=torch.bfloat16, device=dev) if et_c is not None else None
++    lib = prepare_hy41_fast_ops(dev)
++    rc = lib.launch_hy41_dfly_lc_shortlist_argmax_conf_emb(
++        sv_c.data_ptr(),
++        si_c.data_ptr(),
++        lw_c.data_ptr(),
++        lr_c.data_ptr(),
++        ss_c.data_ptr(),
++        sh_c.data_ptr(),
++        cw_c.data_ptr(),
++        0 if cb_c is None else cb_c.data_ptr(),
++        0 if et_c is None else et_c.data_ptr(),
++        out_tok.data_ptr(),
++        out_logit.data_ptr(),
++        out_prob.data_ptr(),
++        0 if next_emb is None else next_emb.data_ptr(),
++        b,
++        k,
++        h,
++        int(vocab_size),
++        out_w_rows,
++        int(slot_idx),
++        1 if conf_with_lc else 0,
++        _stream_ptr(dev),
++    )
++    if rc != 0:
++        raise RuntimeError(f"launch_hy41_dfly_lc_shortlist_argmax_conf_emb failed with status {rc}")
++    return out_tok, out_logit, out_prob, next_emb
++
++
++def fused_batch_indexer_tails_copy(
++    pool_backing: torch.Tensor,
++    saved_buf: torch.Tensor,
++    state_slot: torch.Tensor,
++    *,
++    row_stride_bytes: int,
++    pk_offsets: tuple[int, ...],
++    pc_offsets: tuple[int, ...],
++    ps_offsets: tuple[int, ...],
++    pcnt_offsets: tuple[int, ...],
++    direction: int,
++    active: torch.Tensor | None = None,
++) -> torch.Tensor:
++    """Single-launch save (direction=0) or active-masked restore (direction=1) of all indexer pending tails."""
++    num_layers = len(pk_offsets)
++    b = int(state_slot.shape[0])
++    dev = pool_backing.device
++    ss_c = _as_contig(state_slot, torch.int64)
++    act_c = _as_contig(active.reshape(b), torch.int8) if active is not None else None
++    arr_t = ctypes.c_int32 * num_layers
++    pk_a = arr_t(*pk_offsets)
++    pc_a = arr_t(*pc_offsets)
++    ps_a = arr_t(*ps_offsets)
++    pcnt_a = arr_t(*pcnt_offsets)
++    lib = prepare_hy41_fast_ops(dev)
++    rc = lib.launch_hy41_batch_indexer_tails_copy(
++        pool_backing.data_ptr(),
++        saved_buf.data_ptr(),
++        ss_c.data_ptr(),
++        0 if act_c is None else act_c.data_ptr(),
++        int(row_stride_bytes),
++        pk_a,
++        pc_a,
++        ps_a,
++        pcnt_a,
++        num_layers,
++        b,
++        int(direction),
++        _stream_ptr(dev),
++    )
++    if rc != 0:
++        raise RuntimeError(f"launch_hy41_batch_indexer_tails_copy failed with status {rc}")
++    return saved_buf
++
++
++def fused_mla_ring_commit_tail_batched(
++    cur_packed_all: torch.Tensor,
++    ring0: torch.Tensor,
++    *,
++    start_pos: torch.Tensor,
++    eff_len: torch.Tensor,
++    active: torch.Tensor,
++    state_slot: torch.Tensor,
++    win: int,
++    layer_stride_bytes: int,
++) -> None:
++    """Single-launch batched SWA ring tail commit across all uniform-stride SWA layers."""
++    if ring0.ndim != 3 or ring0.stride(1) != 656 or ring0.stride(2) != 1:
++        raise ValueError(f"SWA ring0 must have strides (*, 656, 1), got {ring0.stride()}")
++    num_layers, b, s = (int(cur_packed_all.shape[0]), int(cur_packed_all.shape[1]), int(cur_packed_all.shape[2]))
++    keep = min(s, int(win))
++    dev = cur_packed_all.device
++    cp_c = cur_packed_all if cur_packed_all.is_contiguous() else cur_packed_all.contiguous()
++    sp_c = _as_contig(start_pos, torch.int64)
++    el_c = _as_contig(eff_len, torch.int64)
++    act_c = _as_contig(active, torch.int8)
++    ss_c = _as_contig(state_slot, torch.int64)
++    lib = prepare_hy41_fast_ops(dev)
++    rc = lib.launch_hy41_mla_ring_commit_tail_batched(
++        cp_c.data_ptr(), sp_c.data_ptr(), el_c.data_ptr(),
++        act_c.data_ptr(), ss_c.data_ptr(), ring0.data_ptr(),
++        num_layers, b, s, keep, int(win),
++        int(ring0.stride(0)), int(layer_stride_bytes), _stream_ptr(dev),
++    )
++    if rc != 0:
++        raise RuntimeError(f"launch_hy41_mla_ring_commit_tail_batched failed with status {rc}")
++
++
++def fused_vocab_argmax_f32(logits: torch.Tensor) -> torch.Tensor:
++    """128-CTA/row self-cleaning ticketed FP32 argmax along the last dim -> int64."""
++    orig_shape = logits.shape[:-1]
++    v = int(logits.shape[-1])
++    m = logits.numel() // v
++    if not logits.is_cuda or m <= 0 or m > 16 or v < 1024 or (v & 3) != 0:
++        return logits.argmax(dim=-1).to(torch.int64)
++    dev = logits.device
++    l_c = _as_contig(logits.reshape(m, v), torch.float32)
++    part_val = _get_ws(dev, "argmax_part_val", m * 128, torch.float32)
++    part_idx = _get_ws(dev, "argmax_part_idx", m * 128, torch.int32)
++    ticket = _get_zero_ws(dev, "argmax_ticket", 64, torch.int32)
++    out = torch.empty((m,), dtype=torch.int64, device=dev)
++    lib = prepare_hy41_fast_ops(dev)
++    rc = lib.launch_hy41_vocab_argmax_f32_ticket(
++        l_c.data_ptr(), part_val.data_ptr(), part_idx.data_ptr(), ticket.data_ptr(),
++        out.data_ptr(), m, v, _stream_ptr(dev),
++    )
++    if rc != 0:
++        raise RuntimeError(f"launch_hy41_vocab_argmax_f32_ticket failed with status {rc}")
++    return out.view(*orig_shape)
 diff --git a/hyperflare_recipes/components/linear.py b/hyperflare_recipes/components/linear.py
 index 98ccf520..692c03cd 100644
 --- a/hyperflare_recipes/components/linear.py
@@ -36531,7 +37051,7 @@ index 00000000..aed0cba5
 +}
 diff --git a/hyperflare_recipes/recipes/hy41_flash/attention.py b/hyperflare_recipes/recipes/hy41_flash/attention.py
 new file mode 100644
-index 00000000..e4768c15
+index 00000000..9e8ce2d1
 --- /dev/null
 +++ b/hyperflare_recipes/recipes/hy41_flash/attention.py
 @@ -0,0 +1,2021 @@
@@ -37313,6 +37833,7 @@ index 00000000..e4768c15
 +        self.sinks = nn.Parameter(torch.zeros(self.num_heads, dtype=torch.float32))
 +        self.post_proj_norm = Hy41RMSNorm(hidden_size, eps=rms_norm_eps)
 +        self.tp_all_reduce: Any = None
++        self.prefill_mla_glue_mode: str = "fast"
 +
 +        self.indexer = (
 +            Hy41CompressedIndexer(
@@ -37895,6 +38416,7 @@ index 00000000..e4768c15
 +        token_keys_out: dict[int, torch.Tensor] | None = None,
 +        precomputed_meta: tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor] | None = None,
 +        defer_swa_commit: dict[int, torch.Tensor] | None = None,
++        pre_rot_qkvg: tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None = None,
 +    ) -> tuple[torch.Tensor, torch.Tensor | None]:
 +        """CUDA-graph-capturable zero-sync hybrid MLA step directly backed by Helios ``ContinuationPool``.
 +
@@ -37926,6 +38448,9 @@ index 00000000..e4768c15
 +        from .dfly21_weights import Exl3LinearModule, _trellis_3d_int16_view
 +
 +        m_tok = batch * seq_len
++        orig_bs = (batch, seq_len)
++        use_mla_glue = self.prefill_mla_glue_mode != "off"
++        xr_wqb: torch.Tensor | None = None
 +        if (
 +            hidden_states.is_cuda
 +            and isinstance(self.q_a_proj, Exl3LinearModule)
@@ -37933,7 +38458,6 @@ index 00000000..e4768c15
 +            and isinstance(self.linear_gate, Exl3LinearModule)
 +            and hidden_states.shape[-1] % 128 == 0
 +        ):
-+            orig_bs = (batch, seq_len)
 +            qa_t, qa_hb = _trellis_3d_int16_view(self.q_a_proj.weight)
 +            kva_t, kva_hb = _trellis_3d_int16_view(self.kv_a_proj_with_mqa.weight)
 +            gate_t, gate_hb = _trellis_3d_int16_view(self.linear_gate.weight)
@@ -37965,35 +38489,69 @@ index 00000000..e4768c15
 +                gate = out_gate.view(batch, seq_len, self.num_heads, self.v_head_dim)
 +                q_resid = self.q_a_layernorm(out_qa.view(batch, seq_len, -1))
 +                kv_a_pre = out_kva.view(batch, seq_len, -1)
-+            elif m_tok >= 64 and qa_hb in (8, 12, 16) and kva_hb in (8, 12, 16) and gate_hb in (8, 12, 16):
-+                from hyperflare_recipes.components.hy41_fast_ops import fused_pre_had128_multi3_bf16_out
-+
-+                xr_qa, xr_kva, xr_gate = fused_pre_had128_multi3_bf16_out(
-+                    hidden_states,
-+                    self.q_a_proj.weight.suh,
-+                    self.kv_a_proj_with_mqa.weight.suh,
-+                    self.linear_gate.weight.suh,
-+                )
-+                gate = self.linear_gate.forward_prerotated_bf16(xr_gate, orig_bs).view(batch, seq_len, self.num_heads, self.v_head_dim)
-+                q_resid = self.q_a_layernorm(self.q_a_proj.forward_prerotated_bf16(xr_qa, orig_bs))
-+                kv_a_pre = self.kv_a_proj_with_mqa.forward_prerotated_bf16(xr_kva, orig_bs)
++                q_all = self.q_b_proj(q_resid).view(batch, seq_len, self.num_heads, self.qk_head_dim)
 +            else:
-+                from hyperflare_recipes.components.hy41_fast_ops import fused_pre_had128_multi3_bf16
-+
-+                xr_qa, xr_kva, xr_gate = fused_pre_had128_multi3_bf16(
-+                    hidden_states,
-+                    self.q_a_proj.weight.suh,
-+                    self.kv_a_proj_with_mqa.weight.suh,
-+                    self.linear_gate.weight.suh,
++                from hyperflare_recipes.components.hy41_fast_ops import (
++                    fused_pre_had128_multi3_bf16,
++                    fused_prefill_rmsnorm_prehad128_1024_bf16,
 +                )
++
++                if pre_rot_qkvg is not None and m_tok >= 128 and use_mla_glue:
++                    xr_qa, xr_kva, xr_gate = pre_rot_qkvg
++                else:
++                    use_bf16_rot = (
++                        m_tok >= 128
++                        and self.q_a_proj.prefill_dequant_mode != "off"
++                        and self.kv_a_proj_with_mqa.prefill_dequant_mode != "off"
++                        and self.linear_gate.prefill_dequant_mode != "off"
++                    )
++                    xr_qa, xr_kva, xr_gate = fused_pre_had128_multi3_bf16(
++                        hidden_states,
++                        self.q_a_proj.weight.suh,
++                        self.kv_a_proj_with_mqa.weight.suh,
++                        self.linear_gate.weight.suh,
++                        out_bf16=use_bf16_rot,
++                    )
 +                gate = self.linear_gate.forward_prerotated(xr_gate, orig_bs).view(batch, seq_len, self.num_heads, self.v_head_dim)
-+                q_resid = self.q_a_layernorm(self.q_a_proj.forward_prerotated(xr_qa, orig_bs))
 +                kv_a_pre = self.kv_a_proj_with_mqa.forward_prerotated(xr_kva, orig_bs)
++                q_a_raw = self.q_a_proj.forward_prerotated(xr_qa, orig_bs)
++                if (
++                    use_mla_glue
++                    and m_tok >= 128
++                    and self.q_lora_rank == 1024
++                    and isinstance(self.q_a_layernorm, Hy41RMSNorm)
++                    and isinstance(self.q_b_proj, Exl3LinearModule)
++                    and self.q_b_proj.prefill_dequant_mode != "off"
++                    and self.q_b_proj.weight.in_features == 1024
++                ):
++                    wqb_is_exl3 = (
++                        self.attention_type == "indexed"
++                        and self.indexer is not None
++                        and isinstance(self.indexer.wq_b, Exl3LinearModule)
++                        and self.indexer.wq_b.prefill_dequant_mode != "off"
++                        and self.indexer.wq_b.weight.in_features == 1024
++                    )
++                    suh_wqb = self.indexer.wq_b.weight.suh if wqb_is_exl3 else None
++                    need_norm = (self.attention_type == "indexed" and self.indexer is not None and not wqb_is_exl3)
++                    q_resid, xr_qb, xr_wqb = fused_prefill_rmsnorm_prehad128_1024_bf16(
++                        q_a_raw,
++                        self.q_a_layernorm.weight,
++                        self.q_b_proj.weight.suh,
++                        suh1=suh_wqb,
++                        need_norm_out=need_norm,
++                        rms_eps=self.q_a_layernorm.eps,
++                    )
++                    q_all = self.q_b_proj.forward_prerotated(xr_qb, orig_bs).view(
++                        batch, seq_len, self.num_heads, self.qk_head_dim
++                    )
++                else:
++                    q_resid = self.q_a_layernorm(q_a_raw)
++                    q_all = self.q_b_proj(q_resid).view(batch, seq_len, self.num_heads, self.qk_head_dim)
 +        else:
 +            gate = self.linear_gate(hidden_states).view(batch, seq_len, self.num_heads, self.v_head_dim)
 +            q_resid = self.q_a_layernorm(self.q_a_proj(hidden_states))
 +            kv_a_pre = None
-+        q_all = self.q_b_proj(q_resid).view(batch, seq_len, self.num_heads, self.qk_head_dim)
++            q_all = self.q_b_proj(q_resid).view(batch, seq_len, self.num_heads, self.qk_head_dim)
 +
 +        saved_indices: torch.Tensor | None = None
 +
@@ -38011,23 +38569,19 @@ index 00000000..e4768c15
 +        if use_fast_fp8_mla:
 +            from hyperflare_recipes.components.hy41_fast_ops import (
 +                fused_mla_absorb_k_rope,
-+                fused_mla_absorb_k_rope_bf16,
 +                fused_mla_expand_v_gate,
 +                fused_mla_expand_v_gate_prehad128_bf16,
 +                fused_mla_indexed_fp8_attn,
-+                fused_mla_indexed_fp8_attn_h32_bf16,
 +                fused_mla_kv_pack_write_fp8,
 +                fused_mla_ring_commit_tail,
-+                fused_mla_swa512_bf16_attn_h32,
 +                fused_mla_swa512_fp8_attn,
 +                fused_paged_index_topk511,
 +            )
 +
-+            use_bf16_h32 = seq_len >= 16 and (self.num_heads % 32 == 0)
-+            if use_bf16_h32:
-+                q_lat, q_rot = fused_mla_absorb_k_rope_bf16(q_all, self.kv_b_proj.weight, cos, sin)
-+            else:
-+                q_lat, q_rot = fused_mla_absorb_k_rope(q_all, self.kv_b_proj.weight, cos, sin)
++            use_prefill_h32_bf16 = use_mla_glue and seq_len > 32 and self.num_heads % 32 == 0
++            q_lat, q_rot = fused_mla_absorb_k_rope(
++                q_all, self.kv_b_proj.weight, cos, sin, out_bf16=use_prefill_h32_bf16
++            )
 +            kv_a = kv_a_pre if kv_a_pre is not None else self.kv_a_proj_with_mqa(hidden_states)
 +
 +            if self.attention_type == "indexed":
@@ -38074,11 +38628,12 @@ index 00000000..e4768c15
 +                idx_pages_bf16 = pool.index_page(self.layer_idx).view(num_pages, groups_per_page, d_idx * 2).view(
 +                    torch.bfloat16
 +                )
-+                wq_out = (
-+                    _batch_inv_linear(q_resid, self.indexer.wq_b.weight)
-+                    if isinstance(self.indexer.wq_b, nn.Linear)
-+                    else self.indexer.wq_b(q_resid)
-+                )
++                if xr_wqb is not None:
++                    wq_out = self.indexer.wq_b.forward_prerotated(xr_wqb, orig_bs)
++                elif isinstance(self.indexer.wq_b, nn.Linear):
++                    wq_out = _batch_inv_linear(q_resid, self.indexer.wq_b.weight)
++                else:
++                    wq_out = self.indexer.wq_b(q_resid)
 +                q_idx = self.indexer._rotate_trailing(
 +                    wq_out.view(batch, seq_len, self.indexer.index_n_heads, d_idx),
 +                    cos,
@@ -38103,37 +38658,23 @@ index 00000000..e4768c15
 +                        active=active_i8,
 +                        score_groups=score_groups,
 +                        groups_per_page=groups_per_page,
++                        use_tc_q16=use_mla_glue,
 +                    )
-+                    if use_bf16_h32:
-+                        lat_out = fused_mla_indexed_fp8_attn_h32_bf16(
-+                            q_lat,
-+                            q_rot,
-+                            self.sinks,
-+                            sel_all,
-+                            pages,
-+                            page_tables,
-+                            safe_slot=safe_slot,
-+                            active=active_i8,
-+                            blk_packed=None,
-+                            sel_shared_s=False,
-+                            page_tokens=page_tokens,
-+                            scaling=self.scaling,
-+                        )
-+                    else:
-+                        lat_out = fused_mla_indexed_fp8_attn(
-+                            q_lat,
-+                            q_rot,
-+                            self.sinks,
-+                            sel_all,
-+                            pages,
-+                            page_tables,
-+                            safe_slot=safe_slot,
-+                            active=active_i8,
-+                            blk_packed=None,
-+                            sel_shared_s=False,
-+                            page_tokens=page_tokens,
-+                            scaling=self.scaling,
-+                        )
++                    lat_out = fused_mla_indexed_fp8_attn(
++                        q_lat,
++                        q_rot,
++                        self.sinks,
++                        sel_all,
++                        pages,
++                        page_tables,
++                        safe_slot=safe_slot,
++                        active=active_i8,
++                        blk_packed=None,
++                        sel_shared_s=False,
++                        page_tokens=page_tokens,
++                        scaling=self.scaling,
++                        use_h32=use_prefill_h32_bf16,
++                    )
 +                    if save_index_topk > 0:
 +                        sel_trim = sel_all[:, :, :save_index_topk]
 +                        if return_all_saved_indices:
@@ -38158,37 +38699,23 @@ index 00000000..e4768c15
 +                            active=active,
 +                            score_groups=score_groups,
 +                            groups_per_page=groups_per_page,
++                            use_tc_q16=use_mla_glue,
 +                        )
-+                        if use_bf16_h32 and (q1 - q0) >= 16:
-+                            lat_out[:, q0:q1] = fused_mla_indexed_fp8_attn_h32_bf16(
-+                                q_lat[:, q0:q1],
-+                                q_rot[:, q0:q1],
-+                                self.sinks,
-+                                sel_blk,
-+                                pages,
-+                                page_tables,
-+                                safe_slot=safe_slot,
-+                                active=active,
-+                                blk_packed=None,
-+                                sel_shared_s=False,
-+                                page_tokens=page_tokens,
-+                                scaling=self.scaling,
-+                            )
-+                        else:
-+                            lat_out[:, q0:q1] = fused_mla_indexed_fp8_attn(
-+                                q_lat[:, q0:q1],
-+                                q_rot[:, q0:q1],
-+                                self.sinks,
-+                                sel_blk,
-+                                pages,
-+                                page_tables,
-+                                safe_slot=safe_slot,
-+                                active=active,
-+                                blk_packed=None,
-+                                sel_shared_s=False,
-+                                page_tokens=page_tokens,
-+                                scaling=self.scaling,
-+                            )
++                        lat_out[:, q0:q1] = fused_mla_indexed_fp8_attn(
++                            q_lat[:, q0:q1],
++                            q_rot[:, q0:q1],
++                            self.sinks,
++                            sel_blk,
++                            pages,
++                            page_tables,
++                            safe_slot=safe_slot,
++                            active=active,
++                            blk_packed=None,
++                            sel_shared_s=False,
++                            page_tokens=page_tokens,
++                            scaling=self.scaling,
++                            use_h32=use_prefill_h32_bf16,
++                        )
 +                        if save_index_topk > 0:
 +                            saved_chunks.append(sel_blk[:, :, :save_index_topk])
 +                    if save_index_topk > 0:
@@ -38231,7 +38758,10 @@ index 00000000..e4768c15
 +                        scaling=self.scaling,
 +                    )
 +                else:
-+                    cur_packed = torch.empty((batch, seq_len, 656), dtype=torch.uint8, device=device)
++                    if defer_swa_commit is not None and self.layer_idx in defer_swa_commit:
++                        cur_packed = defer_swa_commit[self.layer_idx]
++                    else:
++                        cur_packed = torch.empty((batch, seq_len, 656), dtype=torch.uint8, device=device)
 +                    fused_mla_kv_pack_write_fp8(
 +                        kv_a,
 +                        self.kv_a_layernorm.weight,
@@ -38248,32 +38778,19 @@ index 00000000..e4768c15
 +                        sliding_window=self.sliding_window,
 +                        rms_eps=self.kv_a_layernorm.eps,
 +                    )
-+                    if use_bf16_h32:
-+                        lat_out = fused_mla_swa512_bf16_attn_h32(
-+                            q_lat,
-+                            q_rot,
-+                            self.sinks,
-+                            ring,
-+                            cur_packed=cur_packed,
-+                            state_slot=resolved_state_slot,
-+                            start_pos=start_pos_i64,
-+                            active=active_i8,
-+                            win=self.sliding_window,
-+                            scaling=self.scaling,
-+                        )
-+                    else:
-+                        lat_out = fused_mla_swa512_fp8_attn(
-+                            q_lat,
-+                            q_rot,
-+                            self.sinks,
-+                            ring,
-+                            cur_packed=cur_packed,
-+                            state_slot=resolved_state_slot,
-+                            start_pos=start_pos_i64,
-+                            active=active_i8,
-+                            win=self.sliding_window,
-+                            scaling=self.scaling,
-+                        )
++                    lat_out = fused_mla_swa512_fp8_attn(
++                        q_lat,
++                        q_rot,
++                        self.sinks,
++                        ring,
++                        cur_packed=cur_packed,
++                        state_slot=resolved_state_slot,
++                        start_pos=start_pos_i64,
++                        active=active_i8,
++                        win=self.sliding_window,
++                        scaling=self.scaling,
++                        use_h32=use_prefill_h32_bf16,
++                    )
 +                    if defer_swa_commit is not None:
 +                        defer_swa_commit[self.layer_idx] = cur_packed
 +                    else:
@@ -38288,15 +38805,17 @@ index 00000000..e4768c15
 +                        )
 +
 +            if (
-+                m_tok >= 64
++                use_mla_glue
++                and m_tok >= 128
 +                and isinstance(self.o_proj, Exl3LinearModule)
-+                and self.o_proj.use_prefill_tc
++                and self.o_proj.prefill_dequant_mode != "off"
++                and self.o_proj.weight.in_features == self.num_heads * 256
 +                and _trellis_3d_int16_view(self.o_proj.weight)[1] in (8, 12, 16)
 +            ):
-+                x_rot_o = fused_mla_expand_v_gate_prehad128_bf16(
++                x_rot_o_bf16 = fused_mla_expand_v_gate_prehad128_bf16(
 +                    lat_out, self.kv_b_proj.weight, gate, self.o_proj.weight.suh
 +                )
-+                out = self.o_proj.forward_prerotated_bf16(x_rot_o, (batch, seq_len))
++                out = self.o_proj.forward_prerotated(x_rot_o_bf16, (batch, seq_len))
 +            else:
 +                gated = fused_mla_expand_v_gate(lat_out, self.kv_b_proj.weight, gate).reshape(batch, seq_len, -1)
 +                out = self.o_proj(gated)
@@ -38372,11 +38891,12 @@ index 00000000..e4768c15
 +                idx_pages_bf16 = pool.index_page(self.layer_idx).view(num_pages, groups_per_page, d_idx * 2).view(
 +                    torch.bfloat16
 +                )
-+                wq_out = (
-+                    _batch_inv_linear(q_resid, self.indexer.wq_b.weight)
-+                    if isinstance(self.indexer.wq_b, nn.Linear)
-+                    else self.indexer.wq_b(q_resid)
-+                )
++                if xr_wqb is not None:
++                    wq_out = self.indexer.wq_b.forward_prerotated(xr_wqb, orig_bs)
++                elif isinstance(self.indexer.wq_b, nn.Linear):
++                    wq_out = _batch_inv_linear(q_resid, self.indexer.wq_b.weight)
++                else:
++                    wq_out = self.indexer.wq_b(q_resid)
 +                q_idx = self.indexer._rotate_trailing(
 +                    wq_out.view(batch, seq_len, self.indexer.index_n_heads, d_idx),
 +                    cos,
@@ -38558,10 +39078,10 @@ index 00000000..e4768c15
 +        return out, saved_indices
 diff --git a/hyperflare_recipes/recipes/hy41_flash/bootstrap.py b/hyperflare_recipes/recipes/hy41_flash/bootstrap.py
 new file mode 100644
-index 00000000..2d107ce9
+index 00000000..d579a695
 --- /dev/null
 +++ b/hyperflare_recipes/recipes/hy41_flash/bootstrap.py
-@@ -0,0 +1,3470 @@
+@@ -0,0 +1,3687 @@
 +# SPDX-FileCopyrightText: Copyright (c) 2026 Flare community contributors
 +# SPDX-License-Identifier: Apache-2.0
 +
@@ -38620,7 +39140,7 @@ index 00000000..2d107ce9
 +COOPERATIVE_GRID_POLICY_CLAMP_LARGEST_AXIS = "clamp_largest_axis"
 +COOPERATIVE_GRID_POLICY_PROTO = pb2.COOPERATIVE_GRID_POLICY_CLAMP_LARGEST_AXIS
 +HY41_MIN_COMPUTE_SMS = 1
-+DFLY21_CAPTURED_WIDTHS: tuple[int, ...] = (1, 2, 3, 4, 5, 6, 7, 8)
++DFLY21_CAPTURED_WIDTHS: tuple[int, ...] = (1, 2, 3, 4)
 +_CUDA_DEV_ATTR_INTEGRATED = 18
 +
 +
@@ -39428,6 +39948,22 @@ index 00000000..2d107ce9
 +        self.dfly_kv_view: _ContinuationPoolKVCacheView | None = None
 +        self.dfly_embed: torch.nn.Embedding | None = None
 +        self.dfly_two_stage_proj: Any = None
++        self._indexed_tail_lids = tuple(int(lid) for lid in self.model_config.indexed_layer_ids)
++        self._indexed_tail_pk_offs = tuple(
++            int(self.pool.layout.region(f"layer{lid}.pending_keys").offset) for lid in self._indexed_tail_lids
++        )
++        self._indexed_tail_pc_offs = tuple(
++            int(self.pool.layout.region(f"layer{lid}.pending_cos").offset) for lid in self._indexed_tail_lids
++        )
++        self._indexed_tail_ps_offs = tuple(
++            int(self.pool.layout.region(f"layer{lid}.pending_sin").offset) for lid in self._indexed_tail_lids
++        )
++        self._indexed_tail_pcnt_offs = tuple(
++            int(self.pool.layout.region(f"layer{lid}.pending_count").offset) for lid in self._indexed_tail_lids
++        )
++        self._use_batch_indexer_tails = (
++            self.device.type == "cuda" and 0 < len(self._indexed_tail_lids) <= 16
++        )
 +        self._dfly_target_ordinals: dict[int, int] = {}
 +        self._dfly_save_topk = 0
 +        if weights.dfly21 is not None and model_config.dfly21 is not None and self.dfly_widths:
@@ -39743,8 +40279,9 @@ index 00000000..2d107ce9
 +            for batch in self.decode_batches:
 +                if batch <= 1:
 +                    continue
++                # SD-14: gate DFly2.1 speculation at c >= 4 (batch >= 4 uses zero-overhead w=1).
 +                multi_widths = [
-+                    w for w in (1, 2, 4) if w in self.dfly_widths and (w == 1 or batch * w <= 16)
++                    w for w in (1, 2) if w in self.dfly_widths and (w == 1 or batch <= 2)
 +                ]
 +                if not multi_widths and self.dfly_widths:
 +                    multi_widths = [self.dfly_widths[0]]
@@ -40003,6 +40540,8 @@ index 00000000..2d107ce9
 +
 +        page_tables = self.buffers["page_tables"]
 +        all_saved: dict[int, torch.Tensor] = {}
++        num_layers = len(self.weights.layers)
++        prefill_handoff: Any = None
 +        for lid, layer in enumerate(self.weights.layers):
 +            engram_res: torch.Tensor | None = None
 +            if lid in self.weights.engram_layers and lid in self.engram_lookups:
@@ -40023,6 +40562,16 @@ index 00000000..2d107ce9
 +
 +            cos_l, sin_l = (cos_idx, sin_idx) if layer.self_attn.attention_type == "indexed" else (cos_swa, sin_swa)
 +            save_k = self._dfly_save_topk if lid in self._dfly_target_ordinals else 0
++            next_layer_sandwich = (
++                self.weights.layers[lid + 1]
++                if (
++                    batch * seq_len >= 128
++                    and lid + 1 < num_layers
++                    and (lid + 1) not in self.weights.engram_layers
++                )
++                else None
++            )
++            handoff_box: list[Any] = []
 +            streams, saved_idx = layer.forward_graph(
 +                streams,
 +                cos_l,
@@ -40042,7 +40591,11 @@ index 00000000..2d107ce9
 +                token_keys_out=token_keys_out,
 +                precomputed_meta=precomputed_meta,
 +                defer_swa_commit=defer_swa_commit,
++                prefill_entry=prefill_handoff if engram_res is None else None,
++                next_layer_for_sandwich=next_layer_sandwich,
++                prefill_handoff_out=handoff_box,
 +            )
++            prefill_handoff = handoff_box[0] if handoff_box else None
 +            if saved_idx is not None and lid in self._dfly_target_ordinals:
 +                ordinal = self._dfly_target_ordinals[lid]
 +                if return_all_saved_indices:
@@ -40298,6 +40851,33 @@ index 00000000..2d107ce9
 +
 +        return _forward
 +
++    def _swa_ring_uniform_layout(self) -> tuple[tuple[int, ...], int, int] | None:
++        """Return ``(swa_lids, win, layer_stride_bytes)`` when all SWA ring windows share uniform stride."""
++        lids = tuple(
++            lid for lid, layer in enumerate(self.weights.layers) if layer.self_attn.attention_type == "sliding"
++        )
++        if len(lids) < 2:
++            return None
++        layout = self.pool.layout
++        raw_regions = layout.regions
++        region_map = raw_regions if isinstance(raw_regions, dict) else {r.name: r for r in raw_regions}
++        win0 = int(self.weights.layers[lids[0]].self_attn.sliding_window)
++        offs: list[int] = []
++        for lid in lids:
++            if int(self.weights.layers[lid].self_attn.sliding_window) != win0:
++                return None
++            spec = region_map.get(f"layer{lid}.window")
++            if spec is None:
++                return None
++            offs.append(int(spec.offset))
++        stride = offs[1] - offs[0]
++        if stride <= 0:
++            return None
++        for idx in range(1, len(offs)):
++            if offs[idx] - offs[idx - 1] != stride:
++                return None
++        return lids, win0, stride
++
 +    def _make_dfly21_forward(self, width: int, *, batch: int = 1) -> Callable[[], None]:
 +        assert self.dfly_model is not None
 +        assert self.dfly_context is not None
@@ -40390,18 +40970,46 @@ index 00000000..2d107ce9
 +
 +            # 2) Save pre-verify indexer pending tails AND SWA ring slots overwritten by cand[0..W-1] for exact rollback.
 +            saved_tails: dict[int, tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]] = {}
-+            for lid in self.model_config.indexed_layer_ids:
-+                saved_tails[lid] = (
-+                    self.pool.region(f"layer{lid}.pending_keys").index_select(0, state_slot).clone(),
-+                    self.pool.region(f"layer{lid}.pending_cos").index_select(0, state_slot).clone(),
-+                    self.pool.region(f"layer{lid}.pending_sin").index_select(0, state_slot).clone(),
-+                    self.pool.region(f"layer{lid}.pending_count").index_select(0, state_slot).clone(),
++            saved_tails_buf: torch.Tensor | None = None
++            if getattr(self, "_use_batch_indexer_tails", False):
++                from hyperflare_recipes.components.hy41_fast_ops import fused_batch_indexer_tails_copy
++
++                saved_tails_buf = torch.empty(
++                    (len(self._indexed_tail_lids), batch, 641), dtype=torch.int32, device=self.device
 +                )
++                fused_batch_indexer_tails_copy(
++                    self.pool.backing,
++                    saved_tails_buf,
++                    state_slot,
++                    row_stride_bytes=self.pool.layout.row_bytes,
++                    pk_offsets=self._indexed_tail_pk_offs,
++                    pc_offsets=self._indexed_tail_pc_offs,
++                    ps_offsets=self._indexed_tail_ps_offs,
++                    pcnt_offsets=self._indexed_tail_pcnt_offs,
++                    direction=0,
++                )
++            else:
++                for lid in self.model_config.indexed_layer_ids:
++                    saved_tails[lid] = (
++                        self.pool.region(f"layer{lid}.pending_keys").index_select(0, state_slot).clone(),
++                        self.pool.region(f"layer{lid}.pending_cos").index_select(0, state_slot).clone(),
++                        self.pool.region(f"layer{lid}.pending_sin").index_select(0, state_slot).clone(),
++                        self.pool.region(f"layer{lid}.pending_count").index_select(0, state_slot).clone(),
++                    )
 +            w_offs = torch.arange(width, dtype=torch.int64, device=self.device)
 +            swa_pos_w = start_pos.to(torch.int64).unsqueeze(1) + w_offs.unsqueeze(0)  # [B, W]
 +            use_defer_swa = self.device.type == "cuda" and self.kv_cache_dtype == "fp8"
 +            saved_swa: dict[int, tuple[torch.Tensor, torch.Tensor]] = {}
 +            deferred_swa: dict[int, torch.Tensor] = {}
++            swa_uniform = self._swa_ring_uniform_layout() if use_defer_swa else None
++            deferred_swa_buf: torch.Tensor | None = None
++            if swa_uniform is not None:
++                swa_lids_u, _, _ = swa_uniform
++                deferred_swa_buf = torch.empty(
++                    (len(swa_lids_u), batch, width, 656), dtype=torch.uint8, device=self.device
++                )
++                for idx_u, lid_u in enumerate(swa_lids_u):
++                    deferred_swa[lid_u] = deferred_swa_buf[idx_u]
 +            if not use_defer_swa:
 +                for lid, layer in enumerate(self.weights.layers):
 +                    if layer.self_attn.attention_type == "sliding":
@@ -40527,23 +41135,39 @@ index 00000000..2d107ce9
 +
 +            # 6) Exact rollback of SWA ring slots and indexer pages/pending tails to start_pos + emit_count.
 +            if use_defer_swa:
-+                from hyperflare_recipes.components.hy41_fast_ops import fused_mla_ring_commit_tail
-+
 +                act_i8 = active.to(torch.int8)
 +                sp_i64 = start_pos.to(torch.int64)
 +                el_i64 = emit_count.to(torch.int64)
-+                for lid, cur_packed in deferred_swa.items():
-+                    win = int(self.weights.layers[lid].self_attn.sliding_window)
-+                    ring = self.pool.swa_window(lid).view(-1, win, 656)
-+                    fused_mla_ring_commit_tail(
-+                        cur_packed,
-+                        ring,
++                if swa_uniform is not None and deferred_swa_buf is not None:
++                    from hyperflare_recipes.components.hy41_fast_ops import fused_mla_ring_commit_tail_batched
++
++                    swa_lids_u, win_u, stride_u = swa_uniform
++                    ring0 = self.pool.swa_window(swa_lids_u[0]).view(-1, win_u, 656)
++                    fused_mla_ring_commit_tail_batched(
++                        deferred_swa_buf,
++                        ring0,
 +                        start_pos=sp_i64,
 +                        eff_len=el_i64,
 +                        active=act_i8,
 +                        state_slot=state_slot,
-+                        win=win,
++                        win=win_u,
++                        layer_stride_bytes=stride_u,
 +                    )
++                else:
++                    from hyperflare_recipes.components.hy41_fast_ops import fused_mla_ring_commit_tail
++
++                    for lid, cur_packed in deferred_swa.items():
++                        win = int(self.weights.layers[lid].self_attn.sliding_window)
++                        ring = self.pool.swa_window(lid).view(-1, win, 656)
++                        fused_mla_ring_commit_tail(
++                            cur_packed,
++                            ring,
++                            start_pos=sp_i64,
++                            eff_len=el_i64,
++                            active=act_i8,
++                            state_slot=state_slot,
++                            win=win,
++                        )
 +            else:
 +                rejected_w = active.unsqueeze(1) & (w_offs.unsqueeze(0) >= emit_count.unsqueeze(1))  # [B, W]
 +                for lid, (r_idx, prev_slots) in saved_swa.items():
@@ -40568,46 +41192,77 @@ index 00000000..2d107ce9
 +            pos_1d_w = start_pos.to(torch.int64).unsqueeze(1) + w_offs.unsqueeze(0)
 +            pos_3d_w = pos_1d_w.unsqueeze(0).expand(3, batch, width)
 +            cos_idx_w, sin_idx_w = self.rotary(pos_3d_w, layer_type="indexed")
-+            for lid, (pk, pc, ps, pcnt) in saved_tails.items():
-+                p_keys_reg = self.pool.region(f"layer{lid}.pending_keys")
-+                p_cos_reg = self.pool.region(f"layer{lid}.pending_cos")
-+                p_sin_reg = self.pool.region(f"layer{lid}.pending_sin")
-+                p_cnt_reg = self.pool.region(f"layer{lid}.pending_count")
-+                if batch == 1:
-+                    p_keys_reg.index_copy_(0, state_slot, torch.where(active.view(1, 1, 1), pk, p_keys_reg.index_select(0, state_slot)))
-+                    p_cos_reg.index_copy_(0, state_slot, torch.where(active.view(1, 1), pc, p_cos_reg.index_select(0, state_slot)))
-+                    p_sin_reg.index_copy_(0, state_slot, torch.where(active.view(1, 1), ps, p_sin_reg.index_select(0, state_slot)))
-+                    p_cnt_reg.index_copy_(0, state_slot, torch.where(active.view(1, 1), pcnt, p_cnt_reg.index_select(0, state_slot)))
-+                else:
-+                    for b_i in range(batch):
-+                        st_i = state_slot[b_i : b_i + 1]
-+                        a_i = active[b_i : b_i + 1]
-+                        p_keys_reg.index_copy_(
-+                            0, st_i, torch.where(a_i.view(1, 1, 1), pk[b_i : b_i + 1], p_keys_reg.index_select(0, st_i))
-+                        )
-+                        p_cos_reg.index_copy_(
-+                            0, st_i, torch.where(a_i.view(1, 1), pc[b_i : b_i + 1], p_cos_reg.index_select(0, st_i))
-+                        )
-+                        p_sin_reg.index_copy_(
-+                            0, st_i, torch.where(a_i.view(1, 1), ps[b_i : b_i + 1], p_sin_reg.index_select(0, st_i))
-+                        )
-+                        p_cnt_reg.index_copy_(
-+                            0, st_i, torch.where(a_i.view(1, 1), pcnt[b_i : b_i + 1], p_cnt_reg.index_select(0, st_i))
-+                        )
-+                self.weights.layers[lid].self_attn._graph_update_indexer_pages(
-+                    None,
-+                    cos_idx_w,
-+                    sin_idx_w,
-+                    pool=self.pool,
-+                    page_tables=self.buffers["page_tables"],
-+                    safe_slot=safe_slot,
-+                    state_slot=state_slot,
++            if saved_tails_buf is not None:
++                from hyperflare_recipes.components.hy41_fast_ops import fused_batch_indexer_tails_copy
++
++                fused_batch_indexer_tails_copy(
++                    self.pool.backing,
++                    saved_tails_buf,
++                    state_slot,
++                    row_stride_bytes=self.pool.layout.row_bytes,
++                    pk_offsets=self._indexed_tail_pk_offs,
++                    pc_offsets=self._indexed_tail_pc_offs,
++                    ps_offsets=self._indexed_tail_ps_offs,
++                    pcnt_offsets=self._indexed_tail_pcnt_offs,
++                    direction=1,
 +                    active=active,
-+                    start_positions=start_pos,
-+                    page_tokens=PAGE_TOKENS,
-+                    valid_len=emit_count,
-+                    token_keys_override=token_keys_out[lid],
 +                )
++                for lid in self._indexed_tail_lids:
++                    self.weights.layers[lid].self_attn._graph_update_indexer_pages(
++                        None,
++                        cos_idx_w,
++                        sin_idx_w,
++                        pool=self.pool,
++                        page_tables=self.buffers["page_tables"],
++                        safe_slot=safe_slot,
++                        state_slot=state_slot,
++                        active=active,
++                        start_positions=start_pos,
++                        page_tokens=PAGE_TOKENS,
++                        valid_len=emit_count,
++                        token_keys_override=token_keys_out[lid],
++                    )
++            else:
++                for lid, (pk, pc, ps, pcnt) in saved_tails.items():
++                    p_keys_reg = self.pool.region(f"layer{lid}.pending_keys")
++                    p_cos_reg = self.pool.region(f"layer{lid}.pending_cos")
++                    p_sin_reg = self.pool.region(f"layer{lid}.pending_sin")
++                    p_cnt_reg = self.pool.region(f"layer{lid}.pending_count")
++                    if batch == 1:
++                        p_keys_reg.index_copy_(0, state_slot, torch.where(active.view(1, 1, 1), pk, p_keys_reg.index_select(0, state_slot)))
++                        p_cos_reg.index_copy_(0, state_slot, torch.where(active.view(1, 1), pc, p_cos_reg.index_select(0, state_slot)))
++                        p_sin_reg.index_copy_(0, state_slot, torch.where(active.view(1, 1), ps, p_sin_reg.index_select(0, state_slot)))
++                        p_cnt_reg.index_copy_(0, state_slot, torch.where(active.view(1, 1), pcnt, p_cnt_reg.index_select(0, state_slot)))
++                    else:
++                        for b_i in range(batch):
++                            st_i = state_slot[b_i : b_i + 1]
++                            a_i = active[b_i : b_i + 1]
++                            p_keys_reg.index_copy_(
++                                0, st_i, torch.where(a_i.view(1, 1, 1), pk[b_i : b_i + 1], p_keys_reg.index_select(0, st_i))
++                            )
++                            p_cos_reg.index_copy_(
++                                0, st_i, torch.where(a_i.view(1, 1), pc[b_i : b_i + 1], p_cos_reg.index_select(0, st_i))
++                            )
++                            p_sin_reg.index_copy_(
++                                0, st_i, torch.where(a_i.view(1, 1), ps[b_i : b_i + 1], p_sin_reg.index_select(0, st_i))
++                            )
++                            p_cnt_reg.index_copy_(
++                                0, st_i, torch.where(a_i.view(1, 1), pcnt[b_i : b_i + 1], p_cnt_reg.index_select(0, st_i))
++                            )
++                    self.weights.layers[lid].self_attn._graph_update_indexer_pages(
++                        None,
++                        cos_idx_w,
++                        sin_idx_w,
++                        pool=self.pool,
++                        page_tables=self.buffers["page_tables"],
++                        safe_slot=safe_slot,
++                        state_slot=state_slot,
++                        active=active,
++                        start_positions=start_pos,
++                        page_tokens=PAGE_TOKENS,
++                        valid_len=emit_count,
++                        token_keys_override=token_keys_out[lid],
++                    )
 +
 +            # 7) Write multi-token CompletionOutputs record + speculative_survival matching Helios validate_vector().
 +            sub_seq = self.buffers["submission_sequence"][:1]
@@ -40760,18 +41415,46 @@ index 00000000..2d107ce9
 +
 +            # 2) Save pre-verify indexer pending tails and SWA ring slots for exact rollback.
 +            saved_tails: dict[int, tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]] = {}
-+            for lid in self.model_config.indexed_layer_ids:
-+                saved_tails[lid] = (
-+                    self.pool.region(f"layer{lid}.pending_keys").index_select(0, state_slot).clone(),
-+                    self.pool.region(f"layer{lid}.pending_cos").index_select(0, state_slot).clone(),
-+                    self.pool.region(f"layer{lid}.pending_sin").index_select(0, state_slot).clone(),
-+                    self.pool.region(f"layer{lid}.pending_count").index_select(0, state_slot).clone(),
++            saved_tails_buf: torch.Tensor | None = None
++            if getattr(self, "_use_batch_indexer_tails", False):
++                from hyperflare_recipes.components.hy41_fast_ops import fused_batch_indexer_tails_copy
++
++                saved_tails_buf = torch.empty(
++                    (len(self._indexed_tail_lids), 1, 641), dtype=torch.int32, device=self.device
 +                )
++                fused_batch_indexer_tails_copy(
++                    self.pool.backing,
++                    saved_tails_buf,
++                    state_slot,
++                    row_stride_bytes=self.pool.layout.row_bytes,
++                    pk_offsets=self._indexed_tail_pk_offs,
++                    pc_offsets=self._indexed_tail_pc_offs,
++                    ps_offsets=self._indexed_tail_ps_offs,
++                    pcnt_offsets=self._indexed_tail_pcnt_offs,
++                    direction=0,
++                )
++            else:
++                for lid in self.model_config.indexed_layer_ids:
++                    saved_tails[lid] = (
++                        self.pool.region(f"layer{lid}.pending_keys").index_select(0, state_slot).clone(),
++                        self.pool.region(f"layer{lid}.pending_cos").index_select(0, state_slot).clone(),
++                        self.pool.region(f"layer{lid}.pending_sin").index_select(0, state_slot).clone(),
++                        self.pool.region(f"layer{lid}.pending_count").index_select(0, state_slot).clone(),
++                    )
 +            w_offs = torch.arange(packed, dtype=torch.int64, device=self.device)
 +            swa_pos_w = start_pos.to(torch.int64).unsqueeze(1) + w_offs.unsqueeze(0)
 +            use_defer_swa = self.device.type == "cuda" and self.kv_cache_dtype == "fp8"
 +            saved_swa: dict[int, tuple[torch.Tensor, torch.Tensor]] = {}
 +            deferred_swa: dict[int, torch.Tensor] = {}
++            swa_uniform = self._swa_ring_uniform_layout() if use_defer_swa else None
++            deferred_swa_buf: torch.Tensor | None = None
++            if swa_uniform is not None:
++                swa_lids_u, _, _ = swa_uniform
++                deferred_swa_buf = torch.empty(
++                    (len(swa_lids_u), 1, packed, 656), dtype=torch.uint8, device=self.device
++                )
++                for idx_u, lid_u in enumerate(swa_lids_u):
++                    deferred_swa[lid_u] = deferred_swa_buf[idx_u]
 +            if not use_defer_swa:
 +                for lid, layer in enumerate(self.weights.layers):
 +                    if layer.self_attn.attention_type == "sliding":
@@ -40857,23 +41540,39 @@ index 00000000..2d107ce9
 +
 +            # 6) Exact rollback of SWA ring slots and indexer pages/tails to start_pos + emit_count.
 +            if use_defer_swa:
-+                from hyperflare_recipes.components.hy41_fast_ops import fused_mla_ring_commit_tail
-+
 +                act_i8 = active.to(torch.int8)
 +                sp_i64 = start_pos.to(torch.int64)
 +                el_i64 = emit_count.view(1).to(torch.int64)
-+                for lid, cur_packed in deferred_swa.items():
-+                    win = int(self.weights.layers[lid].self_attn.sliding_window)
-+                    ring = self.pool.swa_window(lid).view(-1, win, 656)
-+                    fused_mla_ring_commit_tail(
-+                        cur_packed,
-+                        ring,
++                if swa_uniform is not None and deferred_swa_buf is not None:
++                    from hyperflare_recipes.components.hy41_fast_ops import fused_mla_ring_commit_tail_batched
++
++                    swa_lids_u, win_u, stride_u = swa_uniform
++                    ring0 = self.pool.swa_window(swa_lids_u[0]).view(-1, win_u, 656)
++                    fused_mla_ring_commit_tail_batched(
++                        deferred_swa_buf,
++                        ring0,
 +                        start_pos=sp_i64,
 +                        eff_len=el_i64,
 +                        active=act_i8,
 +                        state_slot=state_slot,
-+                        win=win,
++                        win=win_u,
++                        layer_stride_bytes=stride_u,
 +                    )
++                else:
++                    from hyperflare_recipes.components.hy41_fast_ops import fused_mla_ring_commit_tail
++
++                    for lid, cur_packed in deferred_swa.items():
++                        win = int(self.weights.layers[lid].self_attn.sliding_window)
++                        ring = self.pool.swa_window(lid).view(-1, win, 656)
++                        fused_mla_ring_commit_tail(
++                            cur_packed,
++                            ring,
++                            start_pos=sp_i64,
++                            eff_len=el_i64,
++                            active=act_i8,
++                            state_slot=state_slot,
++                            win=win,
++                        )
 +            else:
 +                rejected_w = active.unsqueeze(1) & (w_offs.unsqueeze(0) >= emit_count.view(1, 1))
 +                for lid, (r_idx, prev_slots) in saved_swa.items():
@@ -40888,25 +41587,56 @@ index 00000000..2d107ce9
 +            pos_1d_w = start_pos.to(torch.int64).unsqueeze(1) + w_offs.unsqueeze(0)
 +            pos_3d_w = pos_1d_w.unsqueeze(0).expand(3, 1, packed)
 +            cos_idx_w, sin_idx_w = self.rotary(pos_3d_w, layer_type="indexed")
-+            for lid, (pk, pc, ps, pcnt) in saved_tails.items():
-+                self.pool.region(f"layer{lid}.pending_keys").index_copy_(0, state_slot, pk)
-+                self.pool.region(f"layer{lid}.pending_cos").index_copy_(0, state_slot, pc)
-+                self.pool.region(f"layer{lid}.pending_sin").index_copy_(0, state_slot, ps)
-+                self.pool.region(f"layer{lid}.pending_count").index_copy_(0, state_slot, pcnt)
-+                self.weights.layers[lid].self_attn._graph_update_indexer_pages(
-+                    None,
-+                    cos_idx_w,
-+                    sin_idx_w,
-+                    pool=self.pool,
-+                    page_tables=self.buffers["page_tables"],
-+                    safe_slot=safe_slot,
-+                    state_slot=state_slot,
++            if saved_tails_buf is not None:
++                from hyperflare_recipes.components.hy41_fast_ops import fused_batch_indexer_tails_copy
++
++                fused_batch_indexer_tails_copy(
++                    self.pool.backing,
++                    saved_tails_buf,
++                    state_slot,
++                    row_stride_bytes=self.pool.layout.row_bytes,
++                    pk_offsets=self._indexed_tail_pk_offs,
++                    pc_offsets=self._indexed_tail_pc_offs,
++                    ps_offsets=self._indexed_tail_ps_offs,
++                    pcnt_offsets=self._indexed_tail_pcnt_offs,
++                    direction=1,
 +                    active=active,
-+                    start_positions=start_pos,
-+                    page_tokens=PAGE_TOKENS,
-+                    valid_len=emit_count.view(1),
-+                    token_keys_override=token_keys_out[lid],
 +                )
++                for lid in self._indexed_tail_lids:
++                    self.weights.layers[lid].self_attn._graph_update_indexer_pages(
++                        None,
++                        cos_idx_w,
++                        sin_idx_w,
++                        pool=self.pool,
++                        page_tables=self.buffers["page_tables"],
++                        safe_slot=safe_slot,
++                        state_slot=state_slot,
++                        active=active,
++                        start_positions=start_pos,
++                        page_tokens=PAGE_TOKENS,
++                        valid_len=emit_count.view(1),
++                        token_keys_override=token_keys_out[lid],
++                    )
++            else:
++                for lid, (pk, pc, ps, pcnt) in saved_tails.items():
++                    self.pool.region(f"layer{lid}.pending_keys").index_copy_(0, state_slot, pk)
++                    self.pool.region(f"layer{lid}.pending_cos").index_copy_(0, state_slot, pc)
++                    self.pool.region(f"layer{lid}.pending_sin").index_copy_(0, state_slot, ps)
++                    self.pool.region(f"layer{lid}.pending_count").index_copy_(0, state_slot, pcnt)
++                    self.weights.layers[lid].self_attn._graph_update_indexer_pages(
++                        None,
++                        cos_idx_w,
++                        sin_idx_w,
++                        pool=self.pool,
++                        page_tables=self.buffers["page_tables"],
++                        safe_slot=safe_slot,
++                        state_slot=state_slot,
++                        active=active,
++                        start_positions=start_pos,
++                        page_tokens=PAGE_TOKENS,
++                        valid_len=emit_count.view(1),
++                        token_keys_override=token_keys_out[lid],
++                    )
 +
 +            # 7) Write completion record, speculative_survival, and submission-row-0 proposal_confidence.
 +            sub_seq = self.buffers["submission_sequence"][:1]
@@ -41721,7 +42451,11 @@ index 00000000..2d107ce9
 +        server_config["assets"] = frontend_assets
 +    if include_dfly and dfly_widths:
 +        server_config["speculative_widths"] = list(dfly_widths)
-+        server_config["speculative_token_capacity"] = max(max(dfly_widths) * max(decode_batches), 32)
++        # SD-14: bound packed width>1 speculation below batch 4 (b=1 w<=4, b=2 w<=2 -> cap=4; b>=4 uses w=1).
++        server_config["speculative_token_capacity"] = max(
++            max(dfly_widths),
++            max((b * 2 for b in decode_batches if b <= 2), default=0),
++        )
 +
 +    memory_report = {
 +        "rank": int(rank),
@@ -41776,6 +42510,9 @@ index 00000000..2d107ce9
 +    for _skws in _SPLITK_WS_CACHE.values():
 +        if isinstance(_skws, torch.Tensor) and _skws.device.type == "cuda":
 +            extra_scratch_tensors.append(_skws)
++    for _dqws in _DEQUANT_WS_CACHE.values():
++        if isinstance(_dqws, torch.Tensor) and _dqws.device.type == "cuda":
++            extra_scratch_tensors.append(_dqws)
 +    for _lyr in weights.layers:
 +        _moe_exec = getattr(getattr(_lyr, "mlp", None), "exl3_routed_experts", None)
 +        if _moe_exec is not None:
@@ -43144,10 +43881,10 @@ index 00000000..f6e65013
 +    )
 diff --git a/hyperflare_recipes/recipes/hy41_flash/decoder.py b/hyperflare_recipes/recipes/hy41_flash/decoder.py
 new file mode 100644
-index 00000000..dc6123f9
+index 00000000..4b14ad4d
 --- /dev/null
 +++ b/hyperflare_recipes/recipes/hy41_flash/decoder.py
-@@ -0,0 +1,1061 @@
+@@ -0,0 +1,1247 @@
 +# SPDX-FileCopyrightText: Copyright (c) 2026 Flare community contributors
 +# SPDX-License-Identifier: Apache-2.0
 +
@@ -43397,7 +44134,13 @@ index 00000000..dc6123f9
 +        self._exl3_up = up_fn
 +        self._exl3_down = down_fn
 +
-+    def forward(self, x: torch.Tensor, *, apply_post_norm: bool = True) -> torch.Tensor:
++    def forward(
++        self,
++        x: torch.Tensor,
++        *,
++        apply_post_norm: bool = True,
++        pre_rot_gu: tuple[torch.Tensor, torch.Tensor] | None = None,
++    ) -> torch.Tensor:
 +        from .dfly21_weights import Exl3LinearModule
 +
 +        if self._exl3_gate is not None:
@@ -43420,12 +44163,22 @@ index 00000000..dc6123f9
 +            )
 +
 +            orig_bs = x.shape[:-1]
-+            xr_g, xr_u, _ = fused_pre_had128_multi3_bf16(
-+                x, self.gate_proj.weight.suh, self.up_proj.weight.suh, None
-+            )
++            m_tok = int(x.numel() // self.hidden_size)
++            if pre_rot_gu is not None and m_tok >= 128:
++                xr_g, xr_u = pre_rot_gu
++            else:
++                use_bf16_gu = (
++                    m_tok >= 128
++                    and self.gate_proj.prefill_dequant_mode != "off"
++                    and self.up_proj.prefill_dequant_mode != "off"
++                )
++                xr_g, xr_u, _ = fused_pre_had128_multi3_bf16(
++                    x, self.gate_proj.weight.suh, self.up_proj.weight.suh, None, out_bf16=use_bf16_gu
++                )
 +            gate = self.gate_proj.forward_prerotated(xr_g, orig_bs)
 +            up = self.up_proj.forward_prerotated(xr_u, orig_bs)
-+            xr_d = fused_swiglu_pre_had128_bf16(gate, up, self.down_proj.weight.suh)
++            use_bf16_d = m_tok >= 128 and self.down_proj.prefill_dequant_mode != "off"
++            xr_d = fused_swiglu_pre_had128_bf16(gate, up, self.down_proj.weight.suh, out_bf16=use_bf16_d)
 +            out = self.down_proj.forward_prerotated(xr_d, orig_bs)
 +        else:
 +            out = self.down_proj(F.silu(self.gate_proj(x)) * self.up_proj(x))
@@ -43802,6 +44555,7 @@ index 00000000..dc6123f9
 +        hidden_states: torch.Tensor,
 +        *,
 +        active_token_mask: torch.Tensor | None = None,
++        pre_rot_in: tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None = None,
 +    ) -> tuple[torch.Tensor, torch.Tensor]:
 +        """Compute ``(routed_out, shared_out)`` prior to ``combine_output_norm`` for fused norm+iHC."""
 +        from .dfly21_weights import Exl3LinearModule, _trellis_3d_int16_view
@@ -43871,16 +44625,27 @@ index 00000000..dc6123f9
 +                    fused_swiglu_pre_had128_bf16,
 +                )
 +
-+                xr_rd, xr_sg, xr_su = fused_pre_had128_multi3_bf16(
-+                    x2d,
-+                    self.routed_expert_down_proj.weight.suh,
-+                    self.shared_experts.gate_proj.weight.suh,
-+                    self.shared_experts.up_proj.weight.suh,
-+                )
++                if pre_rot_in is not None and m_tok >= 128:
++                    xr_rd, xr_sg, xr_su = pre_rot_in
++                else:
++                    use_bf16_rot = (
++                        m_tok >= 128
++                        and self.routed_expert_down_proj.prefill_dequant_mode != "off"
++                        and self.shared_experts.gate_proj.prefill_dequant_mode != "off"
++                        and self.shared_experts.up_proj.prefill_dequant_mode != "off"
++                    )
++                    xr_rd, xr_sg, xr_su = fused_pre_had128_multi3_bf16(
++                        x2d,
++                        self.routed_expert_down_proj.weight.suh,
++                        self.shared_experts.gate_proj.weight.suh,
++                        self.shared_experts.up_proj.weight.suh,
++                        out_bf16=use_bf16_rot,
++                    )
 +                routed_in = self.routed_expert_down_proj.forward_prerotated(xr_rd, (m_tok,))
 +                sg = self.shared_experts.gate_proj.forward_prerotated(xr_sg, (m_tok,))
 +                su = self.shared_experts.up_proj.forward_prerotated(xr_su, (m_tok,))
-+                xr_sd = fused_swiglu_pre_had128_bf16(sg, su, sd_w.suh)
++                use_bf16_sd = m_tok >= 128 and self.shared_experts.down_proj.prefill_dequant_mode != "off"
++                xr_sd = fused_swiglu_pre_had128_bf16(sg, su, sd_w.suh, out_bf16=use_bf16_sd)
 +
 +            if self.local_num_experts < self.num_experts:
 +                local_end = self.expert_offset + self.local_num_experts
@@ -43973,8 +44738,11 @@ index 00000000..dc6123f9
 +        hidden_states: torch.Tensor,
 +        *,
 +        active_token_mask: torch.Tensor | None = None,
++        pre_rot_in: tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None = None,
 +    ) -> torch.Tensor:
-+        routed_out, shared_out = self.forward_unnormed_pair(hidden_states, active_token_mask=active_token_mask)
++        routed_out, shared_out = self.forward_unnormed_pair(
++            hidden_states, active_token_mask=active_token_mask, pre_rot_in=pre_rot_in
++        )
 +        combined = self.combine_output_norm(routed_out + shared_out)
 +        if active_token_mask is not None:
 +            valid = active_token_mask.reshape(combined.shape[:-1]).to(device=combined.device, dtype=torch.bool).unsqueeze(-1)
@@ -44011,6 +44779,7 @@ index 00000000..dc6123f9
 +        )
 +        self.post_attention_layernorm = Hy41RMSNorm(hidden_size, eps=rms_norm_eps)
 +        self.mlp = mlp
++        self.prefill_sandwich_mode: str = "fast"
 +
 +    def forward(
 +        self,
@@ -44074,9 +44843,15 @@ index 00000000..dc6123f9
 +        token_keys_out: dict[int, torch.Tensor] | None = None,
 +        precomputed_meta: tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor] | None = None,
 +        defer_swa_commit: dict[int, torch.Tensor] | None = None,
++        prefill_entry: tuple[torch.Tensor, torch.Tensor, torch.Tensor | None, torch.Tensor | None, torch.Tensor | None] | None = None,
++        next_layer_for_sandwich: Hy41DecoderLayer | None = None,
++        prefill_handoff_out: list[Any] | None = None,
 +    ) -> tuple[torch.Tensor, torch.Tensor | None]:
 +        """CUDA-graph-capturable zero-sync decoder layer backed directly by ``ContinuationPool``."""
++        from .dfly21_weights import Exl3LinearModule
++
 +        batch, seq_len = hidden_streams.shape[:2]
++        m_tok = batch * seq_len
 +        if precomputed_meta is not None:
 +            active, active_i8 = precomputed_meta[0], precomputed_meta[1]
 +        else:
@@ -44092,15 +44867,27 @@ index 00000000..dc6123f9
 +            and self.attn_hc.hidden_size <= 3072
 +            and (4 * self.attn_hc.hidden_size) % 96 == 0
 +        )
++        use_prefill_sandwich = (
++            self.prefill_sandwich_mode != "off"
++            and use_fused_ihc
++            and m_tok >= 128
++            and self.attn_hc.hidden_size == 3072
++        )
 +        if use_fused_ihc:
 +            from hyperflare_recipes.components.hy41_fast_ops import (
 +                fused_ihc_post_add_masked,
 +                fused_ihc_pre_rmsnorm,
++                fused_prefill_ihc_sandwich_3072,
 +                fused_rmsnorm_ihc_post_add_masked,
 +            )
 +
 +        residual = hidden_streams
-+        if use_fused_ihc:
++        pre_rot_qkvg: tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None = None
++        if prefill_entry is not None and engram_residual is None and use_prefill_sandwich:
++            post_attn, attn_in, e_r0, e_r1, e_r2 = prefill_entry
++            if e_r0 is not None and e_r1 is not None and e_r2 is not None:
++                pre_rot_qkvg = (e_r0, e_r1, e_r2)
++        elif use_fused_ihc:
 +            post_attn, attn_in = fused_ihc_pre_rmsnorm(
 +                hidden_streams,
 +                self.attn_hc.fn,
@@ -44134,46 +44921,154 @@ index 00000000..dc6123f9
 +            token_keys_out=token_keys_out,
 +            precomputed_meta=precomputed_meta,
 +            defer_swa_commit=defer_swa_commit,
++            pre_rot_qkvg=pre_rot_qkvg,
 +        )
-+        if fuse_attn_post:
-+            hidden_streams = fused_rmsnorm_ihc_post_add_masked(
++
++        ffn_pre_rot3: tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None = None
++        ffn_pre_rot2: tuple[torch.Tensor, torch.Tensor] | None = None
++        if (
++            use_prefill_sandwich
++            and fuse_attn_post
++            and isinstance(self.post_attention_layernorm, Hy41RMSNorm)
++        ):
++            suh0 = suh1 = suh2 = None
++            if (
++                isinstance(self.mlp, Hy41LatentMoE)
++                and isinstance(self.mlp.routed_expert_down_proj, Exl3LinearModule)
++                and isinstance(self.mlp.shared_experts.gate_proj, Exl3LinearModule)
++                and isinstance(self.mlp.shared_experts.up_proj, Exl3LinearModule)
++                and self.mlp.routed_expert_down_proj.prefill_dequant_mode != "off"
++                and self.mlp.shared_experts.gate_proj.prefill_dequant_mode != "off"
++                and self.mlp.shared_experts.up_proj.prefill_dequant_mode != "off"
++            ):
++                suh0 = self.mlp.routed_expert_down_proj.weight.suh
++                suh1 = self.mlp.shared_experts.gate_proj.weight.suh
++                suh2 = self.mlp.shared_experts.up_proj.weight.suh
++            elif (
++                isinstance(self.mlp, Hy41DenseMLP)
++                and self.mlp._exl3_gate is None
++                and isinstance(self.mlp.gate_proj, Exl3LinearModule)
++                and isinstance(self.mlp.up_proj, Exl3LinearModule)
++                and self.mlp.gate_proj.prefill_dequant_mode != "off"
++                and self.mlp.up_proj.prefill_dequant_mode != "off"
++            ):
++                suh0 = self.mlp.gate_proj.weight.suh
++                suh1 = self.mlp.up_proj.weight.suh
++            hidden_streams, post_ffn, ffn_in, f_r0, f_r1, f_r2 = fused_prefill_ihc_sandwich_3072(
 +                residual,
 +                attn_out,
 +                self.self_attn.post_proj_norm.weight,
 +                post_attn,
-+                other_bf16=None,
-+                active_mask=active_i8,
-+                rms_eps=self.self_attn.post_proj_norm.eps,
-+            )
-+        elif use_fused_ihc:
-+            hidden_streams = fused_ihc_post_add_masked(residual, attn_out, post_attn, active_mask=active_i8)
-+        else:
-+            hidden_streams = self.attn_hc.post_add(residual, attn_out, post_attn, active_mask=active)
-+
-+        residual = hidden_streams
-+        if use_fused_ihc:
-+            post_ffn, ffn_in = fused_ihc_pre_rmsnorm(
-+                hidden_streams,
 +                self.ffn_hc.fn,
 +                self.ffn_hc.base,
 +                self.ffn_hc.scale,
 +                self.post_attention_layernorm.weight,
-+                hc_eps=self.ffn_hc.hc_eps,
-+                hc_mag=self.ffn_hc.hc_magnitude,
-+                rms_eps=self.post_attention_layernorm.eps,
++                other_bf16=None,
++                active_mask=active_i8,
++                suh0=suh0,
++                suh1=suh1,
++                suh2=suh2,
++                cur_rms_eps=self.self_attn.post_proj_norm.eps,
++                next_hc_eps=self.ffn_hc.hc_eps,
++                next_hc_mag=self.ffn_hc.hc_magnitude,
++                next_rms_eps=self.post_attention_layernorm.eps,
 +            )
++            if f_r0 is not None and f_r1 is not None and f_r2 is not None:
++                ffn_pre_rot3 = (f_r0, f_r1, f_r2)
++            elif f_r0 is not None and f_r1 is not None:
++                ffn_pre_rot2 = (f_r0, f_r1)
++            residual = hidden_streams
 +        else:
-+            post_ffn, ffn_in = self.ffn_hc.pre(hidden_streams)
-+            ffn_in = self.post_attention_layernorm(ffn_in)
++            if fuse_attn_post:
++                hidden_streams = fused_rmsnorm_ihc_post_add_masked(
++                    residual,
++                    attn_out,
++                    self.self_attn.post_proj_norm.weight,
++                    post_attn,
++                    other_bf16=None,
++                    active_mask=active_i8,
++                    rms_eps=self.self_attn.post_proj_norm.eps,
++                )
++            elif use_fused_ihc:
++                hidden_streams = fused_ihc_post_add_masked(residual, attn_out, post_attn, active_mask=active_i8)
++            else:
++                hidden_streams = self.attn_hc.post_add(residual, attn_out, post_attn, active_mask=active)
++
++            residual = hidden_streams
++            if use_fused_ihc:
++                post_ffn, ffn_in = fused_ihc_pre_rmsnorm(
++                    hidden_streams,
++                    self.ffn_hc.fn,
++                    self.ffn_hc.base,
++                    self.ffn_hc.scale,
++                    self.post_attention_layernorm.weight,
++                    hc_eps=self.ffn_hc.hc_eps,
++                    hc_mag=self.ffn_hc.hc_magnitude,
++                    rms_eps=self.post_attention_layernorm.eps,
++                )
++            else:
++                post_ffn, ffn_in = self.ffn_hc.pre(hidden_streams)
++                ffn_in = self.post_attention_layernorm(ffn_in)
++
 +        active_tok_bool = active.view(batch, 1).expand(batch, seq_len)
 +        if valid_len is not None:
 +            offs = torch.arange(seq_len, dtype=torch.int64, device=hidden_streams.device).unsqueeze(0)
 +            eff_len = valid_len.to(torch.int64).clamp(0, seq_len).view(batch, 1)
 +            active_tok_bool = active_tok_bool & (offs < eff_len)
 +        active_tok = active_tok_bool.to(torch.int8) if use_fused_ihc else active_tok_bool
++
++        can_inter_layer_sandwich = (
++            use_prefill_sandwich
++            and next_layer_for_sandwich is not None
++            and next_layer_for_sandwich.prefill_sandwich_mode != "off"
++            and prefill_handoff_out is not None
++            and next_layer_for_sandwich.attn_hc.hidden_size == 3072
++            and isinstance(next_layer_for_sandwich.input_layernorm, Hy41RMSNorm)
++        )
++        n_suh0 = n_suh1 = n_suh2 = None
++        if can_inter_layer_sandwich:
++            next_attn = next_layer_for_sandwich.self_attn
++            if (
++                isinstance(next_attn.q_a_proj, Exl3LinearModule)
++                and isinstance(next_attn.kv_a_proj_with_mqa, Exl3LinearModule)
++                and isinstance(next_attn.linear_gate, Exl3LinearModule)
++                and next_attn.q_a_proj.prefill_dequant_mode != "off"
++                and next_attn.kv_a_proj_with_mqa.prefill_dequant_mode != "off"
++                and next_attn.linear_gate.prefill_dequant_mode != "off"
++            ):
++                n_suh0 = next_attn.q_a_proj.weight.suh
++                n_suh1 = next_attn.kv_a_proj_with_mqa.weight.suh
++                n_suh2 = next_attn.linear_gate.weight.suh
++
 +        if isinstance(self.mlp, Hy41LatentMoE):
-+            if use_fused_ihc and isinstance(self.mlp.combine_output_norm, Hy41RMSNorm):
-+                routed_out, shared_out = self.mlp.forward_unnormed_pair(ffn_in, active_token_mask=active_tok)
++            if can_inter_layer_sandwich and isinstance(self.mlp.combine_output_norm, Hy41RMSNorm):
++                routed_out, shared_out = self.mlp.forward_unnormed_pair(
++                    ffn_in, active_token_mask=active_tok, pre_rot_in=ffn_pre_rot3
++                )
++                out_streams, nxt_post, nxt_norm, nr0, nr1, nr2 = fused_prefill_ihc_sandwich_3072(
++                    residual,
++                    routed_out,
++                    self.mlp.combine_output_norm.weight,
++                    post_ffn,
++                    next_layer_for_sandwich.attn_hc.fn,
++                    next_layer_for_sandwich.attn_hc.base,
++                    next_layer_for_sandwich.attn_hc.scale,
++                    next_layer_for_sandwich.input_layernorm.weight,
++                    other_bf16=shared_out,
++                    active_mask=active_i8,
++                    suh0=n_suh0,
++                    suh1=n_suh1,
++                    suh2=n_suh2,
++                    cur_rms_eps=self.mlp.combine_output_norm.eps,
++                    next_hc_eps=next_layer_for_sandwich.attn_hc.hc_eps,
++                    next_hc_mag=next_layer_for_sandwich.attn_hc.hc_magnitude,
++                    next_rms_eps=next_layer_for_sandwich.input_layernorm.eps,
++                )
++                prefill_handoff_out.append((nxt_post, nxt_norm, nr0, nr1, nr2))
++            elif use_fused_ihc and isinstance(self.mlp.combine_output_norm, Hy41RMSNorm):
++                routed_out, shared_out = self.mlp.forward_unnormed_pair(
++                    ffn_in, active_token_mask=active_tok, pre_rot_in=ffn_pre_rot3
++                )
 +                out_streams = fused_rmsnorm_ihc_post_add_masked(
 +                    residual,
 +                    routed_out,
@@ -44184,14 +45079,39 @@ index 00000000..dc6123f9
 +                    rms_eps=self.mlp.combine_output_norm.eps,
 +                )
 +            else:
-+                ffn_out = self.mlp(ffn_in, active_token_mask=active_tok_bool)
++                if ffn_pre_rot3 is not None:
++                    ffn_out = self.mlp(ffn_in, active_token_mask=active_tok_bool, pre_rot_in=ffn_pre_rot3)
++                else:
++                    ffn_out = self.mlp(ffn_in, active_token_mask=active_tok_bool)
 +                if use_fused_ihc:
 +                    out_streams = fused_ihc_post_add_masked(residual, ffn_out, post_ffn, active_mask=active_i8)
 +                else:
 +                    out_streams = self.ffn_hc.post_add(residual, ffn_out, post_ffn, active_mask=active)
 +        else:
-+            if use_fused_ihc and isinstance(self.mlp.post_fc2_norm, Hy41RMSNorm):
-+                ffn_raw = self.mlp(ffn_in, apply_post_norm=False)
++            if can_inter_layer_sandwich and isinstance(self.mlp.post_fc2_norm, Hy41RMSNorm):
++                ffn_raw = self.mlp(ffn_in, apply_post_norm=False, pre_rot_gu=ffn_pre_rot2)
++                out_streams, nxt_post, nxt_norm, nr0, nr1, nr2 = fused_prefill_ihc_sandwich_3072(
++                    residual,
++                    ffn_raw,
++                    self.mlp.post_fc2_norm.weight,
++                    post_ffn,
++                    next_layer_for_sandwich.attn_hc.fn,
++                    next_layer_for_sandwich.attn_hc.base,
++                    next_layer_for_sandwich.attn_hc.scale,
++                    next_layer_for_sandwich.input_layernorm.weight,
++                    other_bf16=None,
++                    active_mask=active_i8,
++                    suh0=n_suh0,
++                    suh1=n_suh1,
++                    suh2=n_suh2,
++                    cur_rms_eps=self.mlp.post_fc2_norm.eps,
++                    next_hc_eps=next_layer_for_sandwich.attn_hc.hc_eps,
++                    next_hc_mag=next_layer_for_sandwich.attn_hc.hc_magnitude,
++                    next_rms_eps=next_layer_for_sandwich.input_layernorm.eps,
++                )
++                prefill_handoff_out.append((nxt_post, nxt_norm, nr0, nr1, nr2))
++            elif use_fused_ihc and isinstance(self.mlp.post_fc2_norm, Hy41RMSNorm):
++                ffn_raw = self.mlp(ffn_in, apply_post_norm=False, pre_rot_gu=ffn_pre_rot2)
 +                out_streams = fused_rmsnorm_ihc_post_add_masked(
 +                    residual,
 +                    ffn_raw,
@@ -44202,7 +45122,10 @@ index 00000000..dc6123f9
 +                    rms_eps=self.mlp.post_fc2_norm.eps,
 +                )
 +            else:
-+                ffn_out = self.mlp(ffn_in)
++                if ffn_pre_rot2 is not None:
++                    ffn_out = self.mlp(ffn_in, pre_rot_gu=ffn_pre_rot2)
++                else:
++                    ffn_out = self.mlp(ffn_in)
 +                ffn_out = ffn_out.masked_fill(~active_tok_bool.unsqueeze(-1), 0)
 +                if use_fused_ihc:
 +                    out_streams = fused_ihc_post_add_masked(residual, ffn_out, post_ffn, active_mask=active_i8)
@@ -44211,10 +45134,10 @@ index 00000000..dc6123f9
 +        return out_streams, saved_indices
 diff --git a/hyperflare_recipes/recipes/hy41_flash/dfly21.py b/hyperflare_recipes/recipes/hy41_flash/dfly21.py
 new file mode 100644
-index 00000000..06ca9a03
+index 00000000..e55cbf94
 --- /dev/null
 +++ b/hyperflare_recipes/recipes/hy41_flash/dfly21.py
-@@ -0,0 +1,1498 @@
+@@ -0,0 +1,1732 @@
 +# SPDX-FileCopyrightText: Copyright (c) 2026 Flare community contributors
 +# SPDX-License-Identifier: Apache-2.0
 +
@@ -44580,6 +45503,9 @@ index 00000000..06ca9a03
 +        target_cache: Hy41PagedKVCache,
 +        saved_target_indices: torch.Tensor,
 +        active_mask: torch.Tensor | None = None,
++        safe_slot: torch.Tensor | None = None,
++        act_t: torch.Tensor | None = None,
++        skip_post_norm_and_mask: bool = False,
 +    ) -> torch.Tensor:
 +        """Run one DFly2.1 gated MLA layer over ``[B, W, H]`` using shared target KV + causal intra-block KV.
 +
@@ -44602,10 +45528,10 @@ index 00000000..06ca9a03
 +        )
 +        if use_fast_dfly_mla:
 +            from hyperflare_recipes.components.hy41_fast_ops import (
++                fused_dfly_qa_kv_norm_rope_pack_fp8,
 +                fused_mla_absorb_k_rope,
 +                fused_mla_expand_v_gate,
 +                fused_mla_indexed_fp8_attn,
-+                fused_mla_kv_pack_write_fp8,
 +                fused_pre_had128_multi3_bf16,
 +            )
 +            from .dfly21_weights import Exl3LinearModule, _trellis_3d_int16_view
@@ -44621,11 +45547,11 @@ index 00000000..06ca9a03
 +                qa_t, qa_hb = _trellis_3d_int16_view(self.q_a_proj.weight)
 +                kva_t, kva_hb = _trellis_3d_int16_view(self.kv_a_proj_with_mqa.weight)
 +                gate_t, gate_hb = _trellis_3d_int16_view(self.linear_gate.weight)
++                same_k34 = qa_hb == kva_hb == gate_hb and qa_hb in (6, 8)
++                all_k6 = qa_hb == 12 and kva_hb == 12 and gate_hb == 12
 +                if (
 +                    m_bw <= 16
-+                    and qa_hb == 12
-+                    and kva_hb == 12
-+                    and gate_hb == 12
++                    and (all_k6 or same_k34)
 +                    and (
 +                        self.q_a_proj.weight.out_features
 +                        + self.kv_a_proj_with_mqa.weight.out_features
@@ -44635,6 +45561,7 @@ index 00000000..06ca9a03
 +                ):
 +                    from hyperflare_recipes.components.muse_glimmer_kernels import (
 +                        fused_exl3_trellis_gemv_multi3_k6_bf16,
++                        fused_exl3_trellis_gemv_multi3_mixed_bf16,
 +                    )
 +
 +                    x_bf16 = hidden_states.reshape(m_bw, -1)
@@ -44647,19 +45574,25 @@ index 00000000..06ca9a03
 +                    out_gate = torch.empty(
 +                        (m_bw, self.linear_gate.weight.out_features), dtype=torch.bfloat16, device=dev
 +                    )
-+                    fused_exl3_trellis_gemv_multi3_k6_bf16(
-+                        x_bf16,
-+                        self.q_a_proj.weight.suh, qa_t, self.q_a_proj.weight.svh, out_qa,
-+                        self.kv_a_proj_with_mqa.weight.suh, kva_t, self.kv_a_proj_with_mqa.weight.svh, out_kva,
-+                        self.linear_gate.weight.suh, gate_t, self.linear_gate.weight.svh, out_gate,
-+                    )
-+                    if self.q_a_proj.out_features_slice is not None:
-+                        out_qa = out_qa[:, : self.q_a_proj.out_features_slice]
++                    if all_k6:
++                        fused_exl3_trellis_gemv_multi3_k6_bf16(
++                            x_bf16,
++                            self.q_a_proj.weight.suh, qa_t, self.q_a_proj.weight.svh, out_qa,
++                            self.kv_a_proj_with_mqa.weight.suh, kva_t, self.kv_a_proj_with_mqa.weight.svh, out_kva,
++                            self.linear_gate.weight.suh, gate_t, self.linear_gate.weight.svh, out_gate,
++                        )
++                    else:
++                        fused_exl3_trellis_gemv_multi3_mixed_bf16(
++                            x_bf16, self.q_a_proj.weight.suh, qa_t, self.q_a_proj.weight.svh, out_qa,
++                            self.q_a_proj.weight.out_features, qa_hb,
++                            x_bf16, self.kv_a_proj_with_mqa.weight.suh, kva_t, self.kv_a_proj_with_mqa.weight.svh, out_kva,
++                            self.kv_a_proj_with_mqa.weight.out_features, kva_hb,
++                            x_bf16, self.linear_gate.weight.suh, gate_t, self.linear_gate.weight.svh, out_gate,
++                            self.linear_gate.weight.out_features, gate_hb,
++                        )
 +                    if self.linear_gate.out_features_slice is not None:
 +                        out_gate = out_gate[:, : self.linear_gate.out_features_slice]
-+                    q_all = self.q_b_proj(self.q_a_layernorm(out_qa.view(bsz, width, -1))).view(
-+                        bsz, width, self.num_heads, self.qk_head_dim
-+                    )
++                    qa_raw_bw = out_qa.view(bsz, width, -1)
 +                    kv_a = out_kva.view(bsz, width, -1)
 +                    gate = out_gate.view(bsz, width, self.num_heads, self.v_head_dim)
 +                else:
@@ -44669,42 +45602,36 @@ index 00000000..06ca9a03
 +                        self.kv_a_proj_with_mqa.weight.suh,
 +                        self.linear_gate.weight.suh,
 +                    )
-+                    q_all = self.q_b_proj(self.q_a_layernorm(self.q_a_proj.forward_prerotated(xr_qa, orig_bw))).view(
-+                        bsz, width, self.num_heads, self.qk_head_dim
-+                    )
++                    qa_raw_bw = self.q_a_proj.forward_prerotated(xr_qa, orig_bw)
 +                    kv_a = self.kv_a_proj_with_mqa.forward_prerotated(xr_kva, orig_bw)
 +                    gate = self.linear_gate.forward_prerotated(xr_gate, orig_bw).view(
 +                        bsz, width, self.num_heads, self.v_head_dim
 +                    )
 +            else:
-+                q_all = self.q_b_proj(self.q_a_layernorm(self.q_a_proj(hidden_states))).view(
-+                    bsz, width, self.num_heads, self.qk_head_dim
-+                )
++                qa_raw_bw = self.q_a_proj(hidden_states)
 +                kv_a = self.kv_a_proj_with_mqa(hidden_states)
 +                gate = self.linear_gate(hidden_states).view(bsz, width, self.num_heads, self.v_head_dim)
-+            q_lat, q_rot = fused_mla_absorb_k_rope(q_all, self.kv_b_proj.weight, cos, sin)
-+            blk_packed = torch.empty((bsz, width, 656), dtype=torch.uint8, device=dev)
-+            zeros_i64 = torch.zeros((bsz,), dtype=torch.int64, device=dev)
-+            act_t = (
-+                torch.ones((bsz,), dtype=torch.bool, device=dev)
-+                if active_mask is None
-+                else active_mask.to(device=dev, dtype=torch.bool)
-+            )
-+            fused_mla_kv_pack_write_fp8(
++
++            qa_norm, blk_packed = fused_dfly_qa_kv_norm_rope_pack_fp8(
++                qa_raw_bw,
++                self.q_a_layernorm.weight,
 +                kv_a,
 +                self.kv_a_layernorm.weight,
 +                cos,
 +                sin,
-+                start_pos=zeros_i64,
-+                eff_len=zeros_i64,
-+                active=act_t,
-+                state_slot=zeros_i64,
-+                safe_slot=zeros_i64,
-+                cur_packed=blk_packed,
-+                mode=0,
-+                rms_eps=self.kv_a_layernorm.eps,
++                q_eps=self.q_a_layernorm.eps,
++                kv_eps=self.kv_a_layernorm.eps,
 +            )
-+            safe_slot = target_cache.slot_ids[:bsz].clamp(0, target_cache.page_tables.shape[0] - 1).to(torch.int64)
++            q_all = self.q_b_proj(qa_norm).view(bsz, width, self.num_heads, self.qk_head_dim)
++            q_lat, q_rot = fused_mla_absorb_k_rope(q_all, self.kv_b_proj.weight, cos, sin)
++            if act_t is None:
++                act_t = (
++                    torch.ones((bsz,), dtype=torch.bool, device=dev)
++                    if active_mask is None
++                    else active_mask.to(device=dev, dtype=torch.bool)
++                )
++            if safe_slot is None:
++                safe_slot = target_cache.slot_ids[:bsz].clamp(0, target_cache.page_tables.shape[0] - 1).to(torch.int64)
 +            pages = target_cache.pool.latent_page(self.target_kv_layer).view(-1, target_cache.page_tokens, 656)
 +            lat_out = fused_mla_indexed_fp8_attn(
 +                q_lat,
@@ -44723,6 +45650,8 @@ index 00000000..06ca9a03
 +            )
 +            gated = fused_mla_expand_v_gate(lat_out, self.kv_b_proj.weight, gate).reshape(bsz, width, -1)
 +            out = self.o_proj(gated)
++            if skip_post_norm_and_mask:
++                return out.to(orig_dtype)
 +            if self.post_proj_norm is not None:
 +                out = self.post_proj_norm(out)
 +            if active_mask is not None:
@@ -44871,17 +45800,58 @@ index 00000000..06ca9a03
 +        target_cache: Hy41PagedKVCache,
 +        saved_target_indices: torch.Tensor,
 +        active_mask: torch.Tensor | None = None,
-+    ) -> torch.Tensor:
-+        attn_out = self.self_attn(
-+            self.input_layernorm(hidden_states),
-+            cos=cos,
-+            sin=sin,
-+            target_cache=target_cache,
-+            saved_target_indices=saved_target_indices,
-+            active_mask=active_mask,
++        normed_input: torch.Tensor | None = None,
++        next_ln_w: torch.Tensor | None = None,
++        next_ln_eps: float = 1e-5,
++        need_residual_out: bool = True,
++        safe_slot: torch.Tensor | None = None,
++        act_t: torch.Tensor | None = None,
++    ) -> torch.Tensor | tuple[torch.Tensor | None, torch.Tensor]:
++        use_fused_res = (
++            hidden_states.is_cuda
++            and hidden_states.dtype == torch.bfloat16
++            and hidden_states.shape[-1] % 4 == 0
++            and normed_input is not None
 +        )
-+        h = hidden_states + attn_out
-+        mlp_in = self.post_attention_layernorm(h)
++        if use_fused_res:
++            from hyperflare_recipes.components.hy41_fast_ops import fused_dfly_post_res_rmsnorm
++
++            attn_raw = self.self_attn(
++                normed_input,
++                cos=cos,
++                sin=sin,
++                target_cache=target_cache,
++                saved_target_indices=saved_target_indices,
++                active_mask=active_mask,
++                safe_slot=safe_slot,
++                act_t=act_t,
++                skip_post_norm_and_mask=True,
++            )
++            h, mlp_in = fused_dfly_post_res_rmsnorm(
++                hidden_states,
++                attn_raw,
++                self.post_attention_layernorm.weight,
++                post_ln_w=(self.self_attn.post_proj_norm.weight if self.self_attn.post_proj_norm is not None else None),
++                active_mask=active_mask,
++                return_residual=True,
++                post_eps=(self.self_attn.post_proj_norm.eps if self.self_attn.post_proj_norm is not None else 1e-5),
++                next_eps=self.post_attention_layernorm.eps,
++            )
++            assert h is not None
++        else:
++            attn_out = self.self_attn(
++                self.input_layernorm(hidden_states),
++                cos=cos,
++                sin=sin,
++                target_cache=target_cache,
++                saved_target_indices=saved_target_indices,
++                active_mask=active_mask,
++                safe_slot=safe_slot,
++                act_t=act_t,
++            )
++            h = hidden_states + attn_out
++            mlp_in = self.post_attention_layernorm(h)
++
 +        from .dfly21_weights import Exl3LinearModule, _trellis_3d_int16_view
 +
 +        if (
@@ -44903,10 +45873,13 @@ index 00000000..06ca9a03
 +            mu_w = self.mlp_up_proj.weight
 +            mg_t, mg_hb = _trellis_3d_int16_view(mg_w)
 +            mu_t, mu_hb = _trellis_3d_int16_view(mu_w)
++            hb_compat = (
++                (mg_hb == mu_hb and mg_hb in (6, 8))
++                or (mg_hb in (12, 16) and mu_hb in (12, 16))
++            )
 +            if (
 +                m_bw <= 16
-+                and mg_hb in (12, 16)
-+                and mu_hb in (12, 16)
++                and hb_compat
 +                and mg_w.out_features == mu_w.out_features
 +                and (mg_w.out_features + mu_w.out_features) <= 24576
 +                and self.mlp_gate_proj.out_features_slice is None
@@ -44936,6 +45909,18 @@ index 00000000..06ca9a03
 +            mlp_out = self.mlp_down_proj.forward_prerotated(xr_d, orig_bw)
 +        else:
 +            mlp_out = self.mlp_down_proj(F.silu(self.mlp_gate_proj(mlp_in)) * self.mlp_up_proj(mlp_in))
++        if use_fused_res and next_ln_w is not None:
++            from hyperflare_recipes.components.hy41_fast_ops import fused_dfly_post_res_rmsnorm
++
++            return fused_dfly_post_res_rmsnorm(
++                h,
++                mlp_out,
++                next_ln_w,
++                post_ln_w=None,
++                active_mask=active_mask,
++                return_residual=need_residual_out,
++                next_eps=next_ln_eps,
++            )
 +        if active_mask is not None:
 +            mlp_out = torch.where(active_mask.to(device=h.device, dtype=torch.bool).view(-1, 1, 1), mlp_out, 0)
 +        return h + mlp_out
@@ -45003,17 +45988,70 @@ index 00000000..06ca9a03
 +            self.out_proj.weight.data = weight.to(device=self.slot_scale.device, dtype=dtype).contiguous()
 +            self._shortlist_out_weight = None
 +
++    def compute_low_rank_raw(self, slot_hidden: torch.Tensor, prev_emb: torch.Tensor) -> torch.Tensor:
++        """Compute unscaled low-rank bottleneck ``[B, rank]`` FP32 via fused dual RMSNorm + EXL3 SwiGLU."""
++        from .dfly21_weights import Exl3LinearModule, _trellis_3d_int16_view
++
++        if (
++            slot_hidden.is_cuda
++            and slot_hidden.dtype == torch.bfloat16
++            and self.hidden_size % 4 == 0
++            and isinstance(self.gate_proj, Exl3LinearModule)
++            and isinstance(self.up_proj, Exl3LinearModule)
++            and isinstance(self.down_proj, Exl3LinearModule)
++            and (2 * self.hidden_size) % 128 == 0
++            and self.down_proj.in_features % 128 == 0
++        ):
++            bsz = int(slot_hidden.shape[0])
++            mg_w = self.gate_proj.weight
++            mu_w = self.up_proj.weight
++            mg_t, mg_hb = _trellis_3d_int16_view(mg_w)
++            mu_t, mu_hb = _trellis_3d_int16_view(mu_w)
++            hb_compat = (
++                (mg_hb == mu_hb and mg_hb in (6, 8))
++                or (mg_hb in (12, 16) and mu_hb in (12, 16))
++            )
++            if (
++                bsz <= 16
++                and hb_compat
++                and mg_w.out_features == mu_w.out_features
++                and (mg_w.out_features + mu_w.out_features) <= 24576
++                and self.gate_proj.out_features_slice is None
++                and self.up_proj.out_features_slice is None
++            ):
++                from hyperflare_recipes.components.hy41_fast_ops import fused_dfly_dual_rmsnorm_cat
++                from hyperflare_recipes.components.muse_glimmer_kernels import (
++                    fused_exl3_trellis_gemv_multi3_mixed_bf16,
++                )
++
++                cat_in = fused_dfly_dual_rmsnorm_cat(
++                    prev_emb,
++                    self.hidden_norm.weight,
++                    self.embed_norm.weight,
++                    a_in=slot_hidden,
++                    eps=self.hidden_norm.eps,
++                )
++                assert isinstance(cat_in, torch.Tensor)
++                xr_d = torch.empty((bsz, mg_w.out_features), dtype=torch.float16, device=slot_hidden.device)
++                fused_exl3_trellis_gemv_multi3_mixed_bf16(
++                    cat_in, mg_w.suh, mg_t, mg_w.svh, None, mg_w.out_features, mg_hb,
++                    cat_in, mu_w.suh, mu_t, mu_w.svh, None, mu_w.out_features, mu_hb,
++                    suh_down=self.down_proj.weight.suh,
++                    out_xr_sd=xr_d,
++                )
++                return self.down_proj.forward_prerotated(xr_d, (bsz,), out_dtype=torch.float32)
++
++        cat_in = torch.cat((self.hidden_norm(slot_hidden), self.embed_norm(prev_emb)), dim=-1)
++        act = F.silu(self.gate_proj(cat_in).float()) * self.up_proj(cat_in).float()
++        if isinstance(self.down_proj, nn.Linear):
++            return self.down_proj(act.to(self.down_proj.weight.dtype)).float()
++        return self.down_proj(act.to(slot_hidden.dtype)).float()
++
 +    def compute_low_rank(self, slot_hidden: torch.Tensor, prev_emb: torch.Tensor, slot_idx: int) -> torch.Tensor:
 +        """Compute scaled low-rank bottleneck ``[B, rank]`` FP32 for draft slot ``slot_idx`` (``0..num_slots-1``)."""
 +        if not 0 <= slot_idx < self.num_slots:
 +            raise ValueError(f"slot_idx {slot_idx} out of range [0, {self.num_slots})")
-+        cat_in = torch.cat((self.hidden_norm(slot_hidden), self.embed_norm(prev_emb)), dim=-1)
-+        act = F.silu(self.gate_proj(cat_in).float()) * self.up_proj(cat_in).float()
-+        if isinstance(self.down_proj, nn.Linear):
-+            low_rank = self.down_proj(act.to(self.down_proj.weight.dtype)).float()
-+        else:
-+            low_rank = self.down_proj(act.to(slot_hidden.dtype)).float()
-+        return low_rank * self.slot_scale[slot_idx].float()
++        return self.compute_low_rank_raw(slot_hidden, prev_emb) * self.slot_scale[slot_idx].float()
 +
 +    def apply_full_logits(
 +        self,
@@ -45451,6 +46489,81 @@ index 00000000..06ca9a03
 +            raise ValueError(f"block_width must be in [1, {self.block_size}], got {width}")
 +        bsz = seed_tokens.shape[0]
 +        device = seed_tokens.device
++        use_fast_block = (
++            anchor_hidden.is_cuda
++            and anchor_hidden.dtype == torch.bfloat16
++            and embed_tokens.weight.dtype == torch.bfloat16
++            and self.hidden_size % 4 == 0
++            and self.rotary.rotary_dim == 64
++            and self.num_layers > 0
++            and hasattr(target_cache, "pool")
++            and getattr(target_cache, "kv_cache_dtype", "") == "fp8"
++        )
++        if use_fast_block:
++            from hyperflare_recipes.components.hy41_fast_ops import (
++                fused_dfly_dual_rmsnorm_cat,
++                fused_dfly_fuse012_norm0,
++                fused_dfly_rope_cos_sin,
++            )
++
++            cat_in, seed_emb = fused_dfly_dual_rmsnorm_cat(
++                anchor_hidden,
++                self.mtp_fusion.enorm.weight,
++                self.mtp_fusion.hnorm.weight,
++                embed_table=embed_tokens.weight,
++                token_ids=seed_tokens,
++                return_seed_emb=True,
++                eps=self.mtp_fusion.enorm.eps,
++            )
++            if self.mtp_fusion._eh_weight_override is not None:
++                fused = apply_linear_weight(cat_in, self.mtp_fusion._eh_weight_override)
++            else:
++                fused = self.mtp_fusion.eh_proj(cat_in)
++            hidden, normed = fused_dfly_fuse012_norm0(
++                seed_emb,
++                embed_tokens.weight,
++                fused,
++                self.mtp_fusion.gate,
++                self.mtp_fusion.gate1,
++                self.mtp_fusion.gate2,
++                self.layers[0].input_layernorm.weight,
++                block_width=width,
++                mask_token_id=self.mask_token_id,
++                eps=self.layers[0].input_layernorm.eps,
++            )
++            cos, sin = fused_dfly_rope_cos_sin(
++                anchor_positions,
++                self.rotary.indexed_inv_freq.to(device=device),
++                width,
++            )
++            act_t = (
++                torch.ones((bsz,), dtype=torch.bool, device=device)
++                if active_mask is None
++                else active_mask.to(device=device, dtype=torch.bool)
++            )
++            safe_slot = target_cache.slot_ids[:bsz].clamp(0, target_cache.page_tables.shape[0] - 1).to(torch.int64)
++            for ordinal, layer in enumerate(self.layers):
++                saved_idx = context.read_indices(ordinal, batch_size=bsz, state_rows=state_rows, device=device)
++                is_last = ordinal + 1 == self.num_layers
++                next_ln = self.final_norm if is_last else self.layers[ordinal + 1].input_layernorm
++                res = layer(
++                    hidden,
++                    cos=cos,
++                    sin=sin,
++                    target_cache=target_cache,
++                    saved_target_indices=saved_idx,
++                    active_mask=active_mask,
++                    normed_input=normed,
++                    next_ln_w=next_ln.weight,
++                    next_ln_eps=next_ln.eps,
++                    need_residual_out=not is_last,
++                    safe_slot=safe_slot,
++                    act_t=act_t,
++                )
++                assert isinstance(res, tuple)
++                hidden, normed = res
++            return normed, seed_emb
++
 +        seed_emb = embed_tokens(seed_tokens.to(torch.int64))
 +        mask_id = torch.full((1,), self.mask_token_id, dtype=torch.int64, device=device)
 +        mask_emb = embed_tokens(mask_id).squeeze(0)
@@ -45588,8 +46701,52 @@ index 00000000..06ca9a03
 +            else:
 +                base_logits_all = apply_linear_weight(draft_hidden, target_lm_head, out_dtype=torch.float32).float()
 +
++        dense_shortlist_w: torch.Tensor | None = None
++        if shortlist_vals_all is not None:
++            if self.logit_correction._shortlist_out_weight is not None:
++                dense_shortlist_w = self.logit_correction._shortlist_out_weight
++            elif isinstance(self.logit_correction.out_proj, nn.Linear):
++                dense_shortlist_w = self.logit_correction.out_proj.weight
++        use_fused_shortlist_slot = (
++            shortlist_vals_all is not None
++            and shortlist_ids_all is not None
++            and dense_shortlist_w is not None
++            and draft_hidden.is_cuda
++            and draft_hidden.dtype == torch.bfloat16
++            and embed_tokens.weight.dtype == torch.bfloat16
++            and self.logit_correction.rank == 128
++            and self.hidden_size % 4 == 0
++            and int(shortlist_vals_all.shape[-1]) <= 64
++        )
++        if use_fused_shortlist_slot:
++            from hyperflare_recipes.components.hy41_fast_ops import fused_dfly_lc_shortlist_argmax_conf_emb
++
 +        for slot_idx in range(draft_steps):
 +            slot_h = draft_hidden[:, slot_idx, :]
++            if use_fused_shortlist_slot:
++                assert shortlist_vals_all is not None and shortlist_ids_all is not None and dense_shortlist_w is not None
++                low_rank_raw = self.logit_correction.compute_low_rank_raw(slot_h, prev_emb)
++                next_tok, c_logit, c_prob, next_emb_opt = fused_dfly_lc_shortlist_argmax_conf_emb(
++                    shortlist_vals_all[:, slot_idx, :],
++                    shortlist_ids_all[:, slot_idx, :],
++                    dense_shortlist_w,
++                    low_rank_raw,
++                    self.logit_correction.slot_scale,
++                    slot_h,
++                    self.confidence_head.proj.weight,
++                    self.confidence_head.proj.bias,
++                    embed_table=embed_tokens.weight if (slot_idx + 1 < draft_steps) else None,
++                    vocab_size=self.vocab_size,
++                    slot_idx=slot_idx,
++                    conf_with_lc=self.confidence_head.with_lc,
++                )
++                draft_ids_list.append(next_tok)
++                conf_logits_list.append(c_logit)
++                conf_probs_list.append(c_prob)
++                if next_emb_opt is not None:
++                    prev_emb = next_emb_opt
++                continue
++
 +            if shortlist_vals_all is not None and shortlist_ids_all is not None:
 +                slot_short_vals = shortlist_vals_all[:, slot_idx, :]
 +                slot_short_ids = shortlist_ids_all[:, slot_idx, :]
@@ -45715,10 +46872,10 @@ index 00000000..06ca9a03
 +        return self.out_tokens, self.out_conf_probs, self.out_accepted_lengths
 diff --git a/hyperflare_recipes/recipes/hy41_flash/dfly21_weights.py b/hyperflare_recipes/recipes/hy41_flash/dfly21_weights.py
 new file mode 100644
-index 00000000..fae42b47
+index 00000000..234b6c2a
 --- /dev/null
 +++ b/hyperflare_recipes/recipes/hy41_flash/dfly21_weights.py
-@@ -0,0 +1,803 @@
+@@ -0,0 +1,808 @@
 +# SPDX-FileCopyrightText: Copyright (c) 2026 Flare community contributors
 +# SPDX-License-Identifier: Apache-2.0
 +
@@ -45930,7 +47087,7 @@ index 00000000..fae42b47
 +        elif (
 +            use_prefill_tc
 +            and dev.type == "cuda"
-+            and flat_bf16.shape[0] >= 64
++            and flat_bf16.shape[0] >= 128
 +            and hb in (8, 12, 16)
 +            and flat_bf16.shape[1] % 128 == 0
 +            and weight.in_features * weight.out_features <= 64 * 1024 * 1024
@@ -46160,6 +47317,7 @@ index 00000000..fae42b47
 +        super().__init__()
 +        self.weight = weight
 +        self.use_prefill_tc = bool(use_prefill_tc)
++        self.prefill_dequant_mode: str = "bf16"
 +        self.in_features = int(weight.in_features)
 +        self.padded_out_features = int(weight.out_features)
 +        self.out_features_slice = (
@@ -46213,8 +47371,9 @@ index 00000000..fae42b47
 +        )
 +        if (
 +            self.use_prefill_tc
++            and self.prefill_dequant_mode != "off"
 +            and x_rot.is_cuda
-+            and x_rot.shape[0] >= 64
++            and x_rot.shape[0] >= 128
 +            and hb in (8, 12, 16)
 +            and self.weight.in_features * self.weight.out_features <= 64 * 1024 * 1024
 +        ):
@@ -46222,13 +47381,16 @@ index 00000000..fae42b47
 +                fused_exl3_trellis_prefill_dequant_gemm,
 +            )
 +
++            x_kind = 2 if x_rot.dtype == torch.bfloat16 else 0
 +            fused_exl3_trellis_prefill_dequant_gemm(
-+                x_rot, trellis_3d, self.weight.svh, y_buf, half_bits=hb, x_kind=0, layout_kn=1
++                x_rot, trellis_3d, self.weight.svh, y_buf, half_bits=hb, x_kind=x_kind, layout_kn=1
 +            )
-+        elif self.use_prefill_tc and x_rot.is_cuda and x_rot.shape[0] > 16 and hb in (8, 12, 16):
-+            fused_exl3_trellis_prefill_tc(x_rot, trellis_3d, self.weight.svh, y_buf, half_bits=hb)
 +        else:
-+            fused_exl3_trellis_gemv_had128(x_rot, trellis_3d, self.weight.svh, y_buf, half_bits=hb)
++            x_f16 = x_rot if x_rot.dtype == torch.float16 else x_rot.to(torch.float16).contiguous()
++            if self.use_prefill_tc and x_f16.is_cuda and x_f16.shape[0] > 16 and hb in (8, 12, 16):
++                fused_exl3_trellis_prefill_tc(x_f16, trellis_3d, self.weight.svh, y_buf, half_bits=hb)
++            else:
++                fused_exl3_trellis_gemv_had128(x_f16, trellis_3d, self.weight.svh, y_buf, half_bits=hb)
 +        target_dtype = out_dtype if out_dtype is not None else torch.bfloat16
 +        out = y_buf.reshape(*orig_shape, self.weight.out_features).to(target_dtype)
 +        if self.out_features_slice is not None:
@@ -49727,7 +50889,7 @@ index 00000000..9fd6a61e
 +    return position_ids, torch.tensor(deltas, dtype=torch.int64, device=device).unsqueeze(1)
 diff --git a/hyperflare_recipes/recipes/hy41_flash/weights.py b/hyperflare_recipes/recipes/hy41_flash/weights.py
 new file mode 100644
-index 00000000..f4fc36cf
+index 00000000..d235866e
 --- /dev/null
 +++ b/hyperflare_recipes/recipes/hy41_flash/weights.py
 @@ -0,0 +1,1625 @@
@@ -50714,7 +51876,7 @@ index 00000000..f4fc36cf
 +        multipliers_by_layer: dict[int, tuple[int, ...]] = {}
 +        compressed_vocab_max = 1
 +        # Share one MoE scratch arena across all sequential LatentMoE layers.
-+        moe_cap = min(int(max_moe_tokens), 512)
++        moe_cap = min(int(max_moe_tokens), 2048)
 +        shared_moe_scratch: dict[str, torch.Tensor] = {}
 +        shared_moe_io: tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor] | None = None
 +        shared_mixed_moe_scratch: Any = None

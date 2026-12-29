@@ -1,0 +1,163 @@
+{
+  "schema": "hy41-flash-dgx-spark-qualification/4",
+  "release_version": "v1.3.1",
+  "hardware": "NVIDIA DGX Spark GB10 (sm_121a, 48 SMs, 121 GiB UMA, Arm64, TP1)",
+  "provenance": {
+    "reconstruction": "50f7e6aa9b6c5182331c9f6e1479623bb8222491 + patches/recipes-spark.patch (sha256 a503bba7428a1c942a868cef792c49a9ed94e907538ffc4b5fa21a838bdf8d60)",
+    "reconstructed_commit": "23bb1a2d6338510cc67b3a4dbf08b7ec65ec8118",
+    "tree_sha": "c8cbeb37ae5b84096e177984e6cd2eb8996c0073",
+    "wave1_v13_commit": "718bce80cbbf46d25aa7e65fabf1f45e898a94b1",
+    "baseline_v11_commit": "dae2fe11ec144663f991bbe43a49c107b93abfbd",
+    "baseline_core_id": "a49415ae483218fcef2ceb59186b781cbea22d461e22f4d0c972d80df99be7fd",
+    "v131_core_id": "ed2db8f6e794d338408bade7736e1b5b6d9880bd8404e51c503c200f45b9029a",
+    "envelope_sha256": "b86c596ee7f98066bbe2c8cafa3a37aad48c2d25c4f11d3e9383a1e9f9bdab62",
+    "arm64_binary_sha256": "57a108401fcc7cc72777c1610e9da2e54fe28b216028bf0ea264883565176b8b",
+    "spark_cuda_nvcc": "V13.0.88",
+    "spark_cuda130_functions": 476,
+    "spark_cuda130_spills": 0,
+    "cpu_pytest": "31 passed, 0 failed",
+    "spark_host_kernel": "7.0.0-1019-nvidia",
+    "spark_host_driver": "595.99.02",
+    "device_bytes_baseline": 88779071488,
+    "device_bytes_v131": 88367693824,
+    "device_bytes_delta_mib": -392.32,
+    "graphs_count": 36,
+    "speculation": {
+      "widths": [1, 2, 3, 4],
+      "fixed_width": null,
+      "token_capacity": 4
+    },
+    "kv_cache_tokens_clean_start": 2676608,
+    "kv_cache_tokens_ablate_d3": 2669312
+  },
+  "host_state_disclosure": {
+    "control_variance_detected": true,
+    "sw_power_capping_us_start": 10311491495,
+    "sw_power_capping_us_end": 10946578245,
+    "sw_thermal_slowdown_us": 0,
+    "hw_thermal_slowdown_us": 0,
+    "note": "On Dec 28, the test GB10 host accumulated 10,311,491,495 -> 10,946,578,245 us in SW Power Capping on kernel 7.0.0-1019-nvidia / driver 595.99.02, throttling even the immutable v1.1 core a49415ae ~1.8x vs Dec 26 unthrottled v1.1 reference numbers. All v1.3.1 speedup ratios are anchored to same-day Dec 28 paired runs of frozen v1.1 vs v1.3.1 on the identical host state, including an interleaved 3-way warm-server ablation."
+  },
+  "key_changes_vs_v13": [
+    "Raised dense EXL3 dequant-once prefill threshold from M>=64 to M>=128, flipping cold M=64 from -12.4%/-10.6% to +13.3%/+16.9% vs v1.1 while reaching 2.03x/2.07x at M=512 and 1.70x/1.68x at M=2048",
+    "Added SD-14 batch>=4 speculation gate (DFLY21_CAPTURED_WIDTHS=(1,2,3,4), speculative_token_capacity=4, batch<=2 multi-width capture), raising d3 concurrency +7.3% c=4, +6.9% c=8, and +5.5% c=16 vs v1.1",
+    "Aliased non-overlapping MoE scratch in Hy41MixedExl3MoeScratch.shared_arena and raised moe_cap from 512 to 2048 (+21.36% / 1.272x standalone WT4, 0 spills)",
+    "Wired single-launch 30-layer fused_mla_ring_commit_tail_batched (+93.54% / 15.48x standalone WT3), fused_batch_indexer_tails_copy, 6 fused_dfly_* ops, fused_paged_index_topk511_tc, fused_mla_absorb_k_rope_bf16, and fused prefill norms/iHC",
+    "Rejected bandwidth-neutral dp4a_4b (0x4B000000) on LPDDR5X GB10 (-0.23%..+0.24% across WT1a/WT1b/WT2a/WT2b); restored both M1 (22.53x) and d3 (22.85x) 3,396-token prefix_cache_proof"
+  ],
+  "sampling_payload": {
+    "temperature": 0.0,
+    "top_k": 1,
+    "top_p": 1.0,
+    "seed": 42
+  },
+  "paired_dec28_v131_vs_v11": {
+    "five_domain_m1": {
+      "v11_decode_tok_s": 12.73,
+      "v131_decode_tok_s": 13.007,
+      "decode_speedup_x": 1.022,
+      "v11_ms_per_round": 78.556,
+      "v131_ms_per_round": 76.879,
+      "ms_per_round_delta_pct": -2.13,
+      "v11_prefill_tok_s": 166.13,
+      "v131_prefill_tok_s": 268.86,
+      "prefill_speedup_x": 1.618,
+      "v11_e2e_tok_s": 6.866,
+      "v131_e2e_tok_s": 8.405,
+      "e2e_speedup_x": 1.224,
+      "prefix_cache_proof_ok": true,
+      "prefix_cache_speedup_x": 22.53
+    },
+    "five_domain_d3": {
+      "v11_decode_tok_s": 15.911,
+      "v131_decode_tok_s": 16.145,
+      "decode_speedup_x": 1.015,
+      "v11_ms_per_round": 120.68,
+      "v131_ms_per_round": 118.75,
+      "ms_per_round_delta_pct": -1.6,
+      "v11_tau": 1.9201,
+      "v131_tau": 1.9172,
+      "v11_accept_rate": 0.6269,
+      "v131_accept_rate": 0.6052,
+      "v11_prefill_tok_s": 170.17,
+      "v131_prefill_tok_s": 267.54,
+      "prefill_speedup_x": 1.572,
+      "v11_e2e_tok_s": 7.786,
+      "v131_e2e_tok_s": 9.585,
+      "e2e_speedup_x": 1.231,
+      "prefix_cache_proof_ok": true,
+      "prefix_cache_speedup_x": 22.85
+    },
+    "cold_prefill_ladder_tok_s": {
+      "m64": {"v11_m1": 122.84, "v131_m1": 139.15, "v11_d3": 120.35, "v131_d3": 140.69},
+      "m128": {"v11_m1": 107.94, "v131_m1": 120.65, "v11_d3": 108.93, "v131_d3": 117.42},
+      "m256": {"v11_m1": 230.03, "v131_m1": 285.75, "v11_d3": 229.26, "v131_d3": 294.17},
+      "m512": {"v11_m1": 199.26, "v131_m1": 404.76, "v11_d3": 197.33, "v131_d3": 407.49, "m1_speedup_x": 2.031, "d3_speedup_x": 2.065},
+      "m1024": {"v11_m1": 128.48, "v131_m1": 245.64, "v11_d3": 129.71, "v131_d3": 247.54, "m1_speedup_x": 1.912, "d3_speedup_x": 1.908},
+      "m2048": {"v11_m1": 196.5, "v131_m1": 334.6, "v11_d3": 198.34, "v131_d3": 333.13, "m1_speedup_x": 1.703, "d3_speedup_x": 1.68},
+      "split_5208": {"v11_m1": 211.8, "v131_m1": 286.59, "v11_d3": 177.15, "v131_d3": 284.95, "m1_speedup_x": 1.353, "d3_speedup_x": 1.609}
+    },
+    "concurrency_wall_e2e_tok_s": {
+      "c1": {"v11_m1": 12.28, "v131_m1": 12.31, "v11_d3": 13.14, "v131_d3": 13.99, "exact": "1/1"},
+      "c4": {"v11_m1": 24.47, "v131_m1": 25.47, "v11_d3": 23.79, "v131_d3": 25.53, "exact": "4/4"},
+      "c8": {"v11_m1": 31.05, "v131_m1": 32.32, "v11_d3": 30.05, "v131_d3": 32.12, "exact": "8/8"},
+      "c16": {"v11_m1": 31.53, "v131_m1": 32.66, "v11_d3": 31.22, "v131_d3": 32.94, "m1_speedup_x": 1.036, "d3_speedup_x": 1.055, "exact": "16/16"},
+      "c32": {"v13_m1": 32.24, "v131_m1": 33.36, "v13_d3": 31.96, "v131_d3": 32.95, "exact": "32/32"}
+    },
+    "paired_3way_warm_ablation": {
+      "p_code_prefill_tok_s": {"v11_m1": 51.22, "v13_m1": 40.89, "v131_m1": 57.66, "v11_d3": 52.39, "v13_d3": 40.57, "v131_d3": 57.02},
+      "p_math_prefill_tok_s": {"v11_m1": 79.74, "v13_m1": 69.47, "v131_m1": 90.72, "v11_d3": 84.75, "v13_d3": 69.66, "v131_d3": 92.46},
+      "p_pf2048_prefill_tok_s": {"v11_m1": 200.9, "v13_m1": 339.0, "v131_m1": 388.74, "v11_d3": 201.27, "v13_d3": 337.98, "v131_d3": 391.18, "m1_speedup_x": 1.935, "d3_speedup_x": 1.943},
+      "p_code_m1_decode_tok_s": {"v11": 13.45, "v13": 13.31, "v131": 13.76},
+      "p_math_m1_decode_tok_s": {"v11": 13.39, "v13": 13.33, "v131": 13.74}
+    },
+    "memory_and_swap": {
+      "peak_gib_range": [110.341, 111.724],
+      "vmhwm_mib_range": [107354.73, 108221.64],
+      "post_vision_delta_mib": 0.0,
+      "v131_d3_prefill_conc_acc_vmswap_mib": 0.0,
+      "ablate_all6_vmswap_mib": 0.0,
+      "v131_m1_post_export_startup_vmswap_mib": 294.23,
+      "v131_m1_under_load_delta_vmswap_mib": 0.0,
+      "v131_m1_host_delta_pswpout": 0,
+      "v131_d3_5dom_startup_vmswap_mib": 95.47,
+      "v131_d3_5dom_under_load_delta_vmswap_mib": 12.05,
+      "v131_d3_5dom_host_delta_pswpout": 2960
+    }
+  },
+  "fidelity_kl_fp8_kv": {
+    "fresh72": {
+      "items": 72,
+      "positions": 37556,
+      "mean_kl": 0.009882,
+      "top1_pct": 96.77,
+      "delta_vs_v11": 0.000125,
+      "delta_vs_rc1": -0.000071,
+      "nan_or_inf_count": 0
+    },
+    "fresh70_excl_partial_overlaps": {
+      "items": 70,
+      "positions": 35419,
+      "excluded_ids": ["fresh0027", "fresh0042"],
+      "mean_kl": 0.010303,
+      "top1_pct": 96.685,
+      "delta_vs_v11": 0.000115,
+      "delta_vs_rc1": -0.000082,
+      "nan_or_inf_count": 0
+    }
+  },
+  "live_gates": {
+    "five_domain_m1_d3_parity": "20/20",
+    "prefill_ladder_m1_d3_parity": "12/12",
+    "concurrency_c1_to_c32_exact": "61/61",
+    "concurrency_isolated_m1_vs_d3": "32/32",
+    "b2_reordered_m1": true,
+    "b2_reordered_d3": true,
+    "live_acceptance_m1": "6/6",
+    "live_acceptance_d3": "6/6",
+    "structured_outputs_m1": "11/11",
+    "structured_outputs_d3": "11/11",
+    "prefix_cache_proof_m1_warm_hit_ok": true,
+    "prefix_cache_proof_d3_warm_hit_ok": true
+  }
+}

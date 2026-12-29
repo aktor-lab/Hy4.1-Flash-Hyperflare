@@ -19,8 +19,8 @@
     },
     "sm121a": {
       "patch": "recipes-spark.patch",
-      "commit": "718bce80cbbf46d25aa7e65fabf1f45e898a94b1",
-      "tree": "59c66081573d197030f31e04f5be3c9e3539ccd3"
+      "commit": "23bb1a2d6338510cc67b3a4dbf08b7ec65ec8118",
+      "tree": "c8cbeb37ae5b84096e177984e6cd2eb8996c0073"
     }
   },
   "sha256": {
@@ -28,6 +28,6 @@
     "02-engine-budget.patch": "e372f04524f97bd0e2a7a670e31d47fc572bf0add55a9bb7f7f13099b7d842aa",
     "03-engine-lock.patch": "0d7af5f2033093f6ada6348e6c3370622d8fa3e76db337bcaab342ac64b0e594",
     "recipes-rtx.patch": "eb2060d78594c1b20ca95a00a5802614710f53b2f3db6bdfef3011e56299f90b",
-    "recipes-spark.patch": "773877b6b128b97d4c73e614371f2bcd94ca9015dfcbd8a894d894395eccc5d1"
+    "recipes-spark.patch": "a503bba7428a1c942a868cef792c49a9ed94e907538ffc4b5fa21a838bdf8d60"
   }
 }
