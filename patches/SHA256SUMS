@@ -1,5 +1,6 @@
 414ca1508e890732e44120827fc9ccf06466f7d44f3636447471535f687cd746  01-engine-hy-v4-parser.patch
 e372f04524f97bd0e2a7a670e31d47fc572bf0add55a9bb7f7f13099b7d842aa  02-engine-budget.patch
 0d7af5f2033093f6ada6348e6c3370622d8fa3e76db337bcaab342ac64b0e594  03-engine-lock.patch
+c947cd2e21238c83a4455c02bedca3bc5781ce4efea7fcde0acee42a46c56ee8  04-engine-hy-v4-streaming-fix.patch
 eb2060d78594c1b20ca95a00a5802614710f53b2f3db6bdfef3011e56299f90b  recipes-rtx.patch
 a503bba7428a1c942a868cef792c49a9ed94e907538ffc4b5fa21a838bdf8d60  recipes-spark.patch

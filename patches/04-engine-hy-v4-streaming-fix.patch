@@ -1,0 +1,1247 @@
+diff --git a/helios/src/output/argument_tags.rs b/helios/src/output/argument_tags.rs
+index 556cc20a..7e1b0059 100644
+--- a/helios/src/output/argument_tags.rs
++++ b/helios/src/output/argument_tags.rs
+@@ -65,6 +65,7 @@ enum ParsedCallTail<'a> {
+     },
+     InJsonString,
+     IncompleteValue,
++    Malformed,
+ }
+ 
+ fn parse_argument_pairs<'a>(
+@@ -73,6 +74,7 @@ fn parse_argument_pairs<'a>(
+     strict: bool,
+     delims: &ArgumentTagDelimiters,
+     call_close: Option<&str>,
++    degrade_malformed: bool,
+ ) -> Result<ParsedCallTail<'a>> {
+     let parameters = function.and_then(|function| function.get("parameters"));
+     let properties = parameters
+@@ -95,22 +97,37 @@ fn parse_argument_pairs<'a>(
+         if rest.is_empty() {
+             break;
+         }
+-        let key = rest.strip_prefix(delims.key_open).ok_or_else(|| {
+-            format!("{} tool call requires an argument key", delims.label)
+-        })?;
+-        let (key, tail) = key.split_once(delims.key_close).ok_or_else(|| {
+-            format!("unterminated {} argument key", delims.label)
+-        })?;
+-        if key.is_empty() || arguments.contains_key(key) {
++        let Some(key_rest) = rest.strip_prefix(delims.key_open) else {
++            if degrade_malformed {
++                return Ok(ParsedCallTail::Malformed);
++            }
++            return Err(format!("{} tool call requires an argument key", delims.label).into());
++        };
++        let Some((key, tail)) = key_rest.split_once(delims.key_close) else {
++            if degrade_malformed {
++                return Ok(ParsedCallTail::Malformed);
++            }
++            return Err(format!("unterminated {} argument key", delims.label).into());
++        };
++        if degrade_malformed && key.chars().any(|c| c == '<' || c == '>') {
++            return Ok(ParsedCallTail::Malformed);
++        }
++        if key.trim().is_empty() || arguments.contains_key(key) {
++            if degrade_malformed {
++                return Ok(ParsedCallTail::Malformed);
++            }
+             return Err(format!(
+                 "{} argument names must be nonempty and unique",
+                 delims.label
+             )
+             .into());
+         }
+-        let value = tail.trim_start().strip_prefix(delims.val_open).ok_or_else(|| {
+-            format!("{} argument requires a value tag", delims.label)
+-        })?;
++        let Some(value) = tail.trim_start().strip_prefix(delims.val_open) else {
++            if degrade_malformed {
++                return Ok(ParsedCallTail::Malformed);
++            }
++            return Err(format!("{} argument requires a value tag", delims.label).into());
++        };
+         let schema = properties
+             .and_then(|p| p.get(key))
+             .or(additional_properties);
+@@ -196,9 +213,10 @@ impl ArgumentTags {
+         if eos && rest.trim().is_empty() {
+             return Err("incomplete GLM tool call".into());
+         }
+-        match parse_argument_pairs(rest, function, strict, &GLM_DELIMITERS, None)? {
++        match parse_argument_pairs(rest, function, strict, &GLM_DELIMITERS, None, false)? {
+             ParsedCallTail::InJsonString => Ok(Candidate::InJsonString),
+             ParsedCallTail::IncompleteValue => Ok(Candidate::IncompleteValue),
++            ParsedCallTail::Malformed => unreachable!("GLM parse_argument_pairs does not degrade"),
+             ParsedCallTail::Done { arguments, .. } => Ok(Candidate::Complete(vec![(
+                 name.to_owned(),
+                 arguments.to_json_string()?,
+@@ -217,6 +235,9 @@ impl ToolDialect for ArgumentTags {
+             Candidate::Complete(calls) => Ok(calls),
+             Candidate::InJsonString => Err("incomplete JSON argument".into()),
+             Candidate::IncompleteValue => Err("unterminated GLM argument value".into()),
++            Candidate::Malformed | Candidate::MalformedPrefix(_) => {
++                Err("malformed GLM tool call".into())
++            }
+         }
+     }
+     fn parse_candidate(body: &str, tools: &[Value]) -> Result<Candidate> {
+@@ -232,9 +253,10 @@ impl ToolDialect for ArgumentTags {
+     fn parse_eos(body: &str, tools: &[Value]) -> Result<Vec<(String, String)>> {
+         match Self::parse_body(body, tools, true)? {
+             Candidate::Complete(calls) => Ok(calls),
+-            Candidate::InJsonString | Candidate::IncompleteValue => {
+-                Err("incomplete GLM tool call".into())
+-            }
++            Candidate::InJsonString
++            | Candidate::IncompleteValue
++            | Candidate::Malformed
++            | Candidate::MalformedPrefix(_) => Err("incomplete GLM tool call".into()),
+         }
+     }
+     fn starts_call(text: &str) -> Option<bool> {
+@@ -247,21 +269,42 @@ impl ToolDialect for ArgumentTags {
+ 
+ pub struct HyV4ArgumentTags;
+ impl HyV4ArgumentTags {
++    fn next_call_offset(body: &str) -> Option<usize> {
++        let first = body.find(HY_V4_CALL_OPEN)?;
++        let after = first + HY_V4_CALL_OPEN.len();
++        body.get(after..)?.find(HY_V4_CALL_OPEN).map(|rel| after + rel)
++    }
++
++    fn malformed_or_prefix(body: &str, eos: bool, has_calls: bool) -> Candidate {
++        if !eos && !has_calls && let Some(at) = Self::next_call_offset(body) {
++            Candidate::MalformedPrefix(at)
++        } else {
++            Candidate::Malformed
++        }
++    }
++
+     fn parse_body(
+         body: &str,
+         tools: &[Value],
+         allow_unclosed_call: bool,
+         eos: bool,
++        degrade_malformed: bool,
+     ) -> Result<Candidate> {
+         let mut rest = body.trim();
+         if rest.is_empty() {
++            if degrade_malformed {
++                return Ok(Candidate::Malformed);
++            }
+             return Err("HyV4 tool call requires a call tag".into());
+         }
+         let mut calls = Vec::new();
+         while !rest.is_empty() {
+-            let after_open = rest
+-                .strip_prefix(HY_V4_CALL_OPEN)
+-                .ok_or("HyV4 tool call requires a call tag")?;
++            let Some(after_open) = rest.strip_prefix(HY_V4_CALL_OPEN) else {
++                if degrade_malformed {
++                    return Ok(Self::malformed_or_prefix(body, eos, !calls.is_empty()));
++                }
++                return Err("HyV4 tool call requires a call tag".into());
++            };
+             let split = match (
+                 after_open.find(HY_V4_DELIMITERS.key_open),
+                 after_open.find(HY_V4_CALL_CLOSE),
+@@ -273,9 +316,15 @@ impl HyV4ArgumentTags {
+             };
+             let name = after_open[..split].trim();
+             if name.is_empty() {
++                if degrade_malformed {
++                    return Ok(Self::malformed_or_prefix(body, eos, !calls.is_empty()));
++                }
+                 return Err("tool function name is empty".into());
+             }
+             if name.chars().any(|c| c == '<' || c == '>' || c.is_whitespace()) {
++                if degrade_malformed {
++                    return Ok(Self::malformed_or_prefix(body, eos, !calls.is_empty()));
++                }
+                 return Err("incomplete HyV4 tool call".into());
+             }
+             let function = tools
+@@ -283,6 +332,7 @@ impl HyV4ArgumentTags {
+                 .filter_map(|tool| tool.get("function"))
+                 .find(|function| function.get("name").and_then(Value::as_str) == Some(name));
+             let strict = function.is_some_and(|f| f["strict"].as_bool() == Some(true));
++            let degrade_call = degrade_malformed && !strict;
+             let tail = &after_open[split..];
+             match parse_argument_pairs(
+                 tail,
+@@ -290,9 +340,23 @@ impl HyV4ArgumentTags {
+                 strict,
+                 &HY_V4_DELIMITERS,
+                 Some(HY_V4_CALL_CLOSE),
++                degrade_call,
+             )? {
+-                ParsedCallTail::InJsonString => return Ok(Candidate::InJsonString),
+-                ParsedCallTail::IncompleteValue => return Ok(Candidate::IncompleteValue),
++                ParsedCallTail::InJsonString => {
++                    if strict && eos {
++                        return Err("incomplete strict HyV4 tool call".into());
++                    }
++                    return Ok(Candidate::InJsonString);
++                }
++                ParsedCallTail::IncompleteValue => {
++                    if strict && eos {
++                        return Err("incomplete strict HyV4 tool call".into());
++                    }
++                    return Ok(Candidate::IncompleteValue);
++                }
++                ParsedCallTail::Malformed => {
++                    return Ok(Self::malformed_or_prefix(body, eos, !calls.is_empty()));
++                }
+                 ParsedCallTail::Done {
+                     arguments,
+                     closed,
+@@ -303,9 +367,15 @@ impl HyV4ArgumentTags {
+                             return Err("incomplete strict HyV4 tool call".into());
+                         }
+                         if !allow_unclosed_call || arguments.is_empty() {
++                            if degrade_call {
++                                return Ok(Self::malformed_or_prefix(body, eos, !calls.is_empty()));
++                            }
+                             return Err("incomplete HyV4 tool call".into());
+                         }
+                         if eos && !remaining.trim().is_empty() {
++                            if degrade_call {
++                                return Ok(Candidate::Malformed);
++                            }
+                             return Err("incomplete HyV4 tool call".into());
+                         }
+                     }
+@@ -324,16 +394,20 @@ impl ToolDialect for HyV4ArgumentTags {
+     const CLOSE: &'static str = HY_V4_OUTER_CLOSE;
+     const FUNCTION: Option<(&'static str, &'static str)> =
+         Some((HY_V4_CALL_OPEN, HY_V4_CALL_CLOSE));
++    const RECOVER_MALFORMED_AS_CONTENT: bool = true;
+ 
+     fn parse(body: &str, tools: &[Value]) -> Result<Vec<(String, String)>> {
+-        match Self::parse_body(body, tools, false, false)? {
++        match Self::parse_body(body, tools, false, false, false)? {
+             Candidate::Complete(calls) => Ok(calls),
+             Candidate::InJsonString => Err("incomplete JSON argument".into()),
+             Candidate::IncompleteValue => Err("unterminated HyV4 argument value".into()),
++            Candidate::Malformed | Candidate::MalformedPrefix(_) => {
++                Err("malformed HyV4 tool call".into())
++            }
+         }
+     }
+     fn parse_candidate(body: &str, tools: &[Value]) -> Result<Candidate> {
+-        Self::parse_body(body, tools, true, false)
++        Self::parse_body(body, tools, true, false, true)
+     }
+     fn scan_value_end(tail: &str) -> std::result::Result<usize, usize> {
+         const CLOSE: &str = "</arg_value:opensource>";
+@@ -343,11 +417,21 @@ impl ToolDialect for HyV4ArgumentTags {
+         }
+     }
+     fn parse_eos(body: &str, tools: &[Value]) -> Result<Vec<(String, String)>> {
+-        match Self::parse_body(body, tools, true, true)? {
++        match Self::parse_body(body, tools, true, true, false)? {
+             Candidate::Complete(calls) => Ok(calls),
+-            Candidate::InJsonString | Candidate::IncompleteValue => {
+-                Err("incomplete HyV4 tool call".into())
+-            }
++            Candidate::InJsonString
++            | Candidate::IncompleteValue
++            | Candidate::Malformed
++            | Candidate::MalformedPrefix(_) => Err("incomplete HyV4 tool call".into()),
++        }
++    }
++    fn parse_eos_fallback(body: &str, tools: &[Value]) -> Result<Option<Vec<(String, String)>>> {
++        match Self::parse_body(body, tools, true, true, true)? {
++            Candidate::Complete(calls) => Ok(Some(calls)),
++            Candidate::InJsonString
++            | Candidate::IncompleteValue
++            | Candidate::Malformed
++            | Candidate::MalformedPrefix(_) => Ok(None),
+         }
+     }
+     fn starts_call(text: &str) -> Option<bool> {
+@@ -1383,4 +1467,381 @@ mod tests {
+             .unwrap();
+         assert!(trunc_parser.finish(Termination::OutputLimit).unwrap().is_empty());
+     }
++
++    #[test]
++    fn hy_v4_malformed_keys_degrade_to_content_without_stream_error_and_preserve_valid_calls() {
++        let syntax = hy_v4_syntax(vec!["<tool_calls:opensource>".into()]);
++        let tools = vec![
++            json!({"type":"function", "function": {
++                "name":"read",
++                "parameters":{"type":"object", "properties":{"path":{"type":"string"}, "sel":{"type":"string"}}}
++            }}),
++            json!({"type":"function", "function": {
++                "name":"edit",
++                "parameters":{"type":"object", "properties":{"path":{"type":"string"}, "old_text":{"type":"string"}, "new_text":{"type":"string"}}}
++            }}),
++            json!({"type":"function", "function": {
++                "name":"strict_edit", "strict":true,
++                "parameters":{"type":"object", "additionalProperties":false, "required":["path"],
++                    "properties":{"path":{"type":"string"}}}
++            }}),
++        ];
++
++        // Synthetic reproductions of malformed non-strict argument key error patterns:
++        // 1) unterminated argument key (missing </arg_key:opensource> mid-stream and at EOS)
++        // 2) duplicate argument key after reasoning
++        // 3) empty argument key during read call
++        // 4) duplicate argument key during edit after reasoning
++        // 5) whitespace-only argument key with zero preceding reasoning
++        let five_repros: &[(&str, &str, &str)] = &[
++            (
++                "unterminated_key_midstream",
++                "Now let us apply edits.</think:opensource>Applying fixes.<tool_calls:opensource><tool_call:opensource>edit<arg_key:opensource>path<arg_value:opensource>pruner.py</arg_value:opensource></tool_call:opensource></tool_calls:opensource>",
++                "Now let us apply edits.",
++            ),
++            (
++                "unterminated_key_before_close",
++                "Check guard.</think:opensource><tool_calls:opensource><tool_call:opensource>edit<arg_key:opensource>path</tool_call:opensource></tool_calls:opensource>",
++                "Check guard.",
++            ),
++            (
++                "unterminated_key_at_eos",
++                "Check guard.</think:opensource><tool_calls:opensource><tool_call:opensource>edit<arg_key:opensource>path",
++                "Check guard.",
++            ),
++            (
++                "duplicate_key_read",
++                "Read cli.py and card.py.</think:opensource><tool_calls:opensource><tool_call:opensource>read<arg_key:opensource>path</arg_key:opensource><arg_value:opensource>cli.py</arg_value:opensource><arg_key:opensource>path</arg_key:opensource><arg_value:opensource>card.py</arg_value:opensource></tool_call:opensource></tool_calls:opensource>",
++                "Read cli.py and card.py.",
++            ),
++            (
++                "empty_key_read",
++                "Read full file with ranges.</think:opensource><tool_calls:opensource><tool_call:opensource>read<arg_key:opensource></arg_key:opensource><arg_value:opensource>model.py</arg_value:opensource></tool_call:opensource></tool_calls:opensource>",
++                "Read full file with ranges.",
++            ),
++            (
++                "duplicate_key_edit",
++                "Update parser helper.</think:opensource><tool_calls:opensource><tool_call:opensource>edit<arg_key:opensource>path</arg_key:opensource><arg_value:opensource>a.py</arg_value:opensource><arg_key:opensource>path</arg_key:opensource><arg_value:opensource>b.py</arg_value:opensource></tool_call:opensource></tool_calls:opensource>",
++                "Update parser helper.",
++            ),
++            (
++                "whitespace_key_no_reasoning",
++                "</think:opensource><tool_calls:opensource><tool_call:opensource>edit<arg_key:opensource>   </arg_key:opensource><arg_value:opensource>executor.py</arg_value:opensource></tool_call:opensource></tool_calls:opensource>",
++                "",
++            ),
++        ];
++
++        for &(label, wire, expected_reasoning) in five_repros {
++            for split in wire.char_indices().map(|(at, _)| at).chain([wire.len()]) {
++                let mut parser = crate::output::OutputPipeline::new(crate::output::OutputConfig {
++                    syntax: syntax.clone(),
++                    control_tokens: vec![],
++                    content: OutputConfig {
++                        structured: false,
++                        start: crate::output::tagged::OutputStart::Reasoning,
++                        tools: tools.clone(),
++                    },
++                });
++                let mut output = Accumulator::new(label.into());
++                let e1 = parser.push(Input::Text(&wire[..split])).unwrap();
++                let s1 = parser.content_spans();
++                assert_eq!(
++                    e1.iter().filter(|e| matches!(e, crate::output::Event::Content(_))).count(),
++                    s1.len(),
++                    "{label} split {split} part 1 span count mismatch"
++                );
++                output.apply(e1).unwrap();
++                let e2 = parser.push(Input::Text(&wire[split..])).unwrap();
++                let s2 = parser.content_spans();
++                assert_eq!(
++                    e2.iter().filter(|e| matches!(e, crate::output::Event::Content(_))).count(),
++                    s2.len(),
++                    "{label} split {split} part 2 span count mismatch"
++                );
++                output.apply(e2).unwrap();
++                let ef = parser.finish(Termination::Eos).unwrap();
++                output.apply(ef).unwrap();
++                output.finish().unwrap();
++                let msg = output.message();
++                assert_eq!(
++                    msg.get("reasoning_content").and_then(Value::as_str).unwrap_or(""),
++                    expected_reasoning,
++                    "{label} split {split}"
++                );
++                assert!(
++                    msg["tool_calls"].is_null(),
++                    "{label} split {split} must not execute corrupt tool call: {msg}"
++                );
++                assert!(
++                    msg["content"].as_str().is_some_and(|c| !c.is_empty()),
++                    "{label} split {split} should retain unexecuted text in content"
++                );
++            }
++        }
++
++        // Mixed valid + corrupt + valid inside one <tool_calls:opensource> block preserves
++        // both valid calls with contiguous indices across every UTF-8 split.
++        let mixed = concat!(
++            "plan</think:opensource>",
++            "<tool_calls:opensource>",
++            "<tool_call:opensource>read<arg_key:opensource>path</arg_key:opensource><arg_value:opensource>first.py</arg_value:opensource></tool_call:opensource>",
++            "<tool_call:opensource>read<arg_key:opensource>path</arg_key:opensource><arg_value:opensource>dup1.py</arg_value:opensource><arg_key:opensource>path</arg_key:opensource><arg_value:opensource>dup2.py</arg_value:opensource></tool_call:opensource>",
++            "<tool_call:opensource>read<arg_key:opensource>path</arg_key:opensource><arg_value:opensource>third.py</arg_value:opensource></tool_call:opensource>",
++            "</tool_calls:opensource>"
++        );
++        for split in mixed.char_indices().map(|(at, _)| at).chain([mixed.len()]) {
++            let mut parser = crate::output::OutputPipeline::new(crate::output::OutputConfig {
++                syntax: syntax.clone(),
++                control_tokens: vec![],
++                content: OutputConfig {
++                    structured: false,
++                    start: crate::output::tagged::OutputStart::Reasoning,
++                    tools: tools.clone(),
++                },
++            });
++            let mut output = Accumulator::new("hy4-mixed".into());
++            output.apply(parser.push(Input::Text(&mixed[..split])).unwrap()).unwrap();
++            output.apply(parser.push(Input::Text(&mixed[split..])).unwrap()).unwrap();
++            output.apply(parser.finish(Termination::Eos).unwrap()).unwrap();
++            output.finish().unwrap();
++            let msg = output.message();
++            let calls = msg["tool_calls"].as_array().unwrap();
++            assert_eq!(calls.len(), 2, "split {split}");
++            assert_eq!(calls[0]["function"]["name"], "read");
++            assert_eq!(calls[0]["function"]["arguments"], r#"{"path":"first.py"}"#);
++            assert_eq!(calls[1]["function"]["name"], "read");
++            assert_eq!(calls[1]["function"]["arguments"], r#"{"path":"third.py"}"#);
++        }
++
++        // Unclosed corrupt first call (missing </tool_call:opensource>) before a valid second call
++        // preserves the valid second call without executing the corrupt prefix.
++        let unclosed_prefix_then_valid = concat!(
++            "plan</think:opensource>",
++            "<tool_calls:opensource>",
++            "<tool_call:opensource>edit<arg_key:opensource>broken",
++            "<tool_call:opensource>read<arg_key:opensource>path</arg_key:opensource><arg_value:opensource>ok.py</arg_value:opensource></tool_call:opensource>",
++            "</tool_calls:opensource>"
++        );
++        for split in unclosed_prefix_then_valid
++            .char_indices()
++            .map(|(at, _)| at)
++            .chain([unclosed_prefix_then_valid.len()])
++        {
++            let mut parser = crate::output::OutputPipeline::new(crate::output::OutputConfig {
++                syntax: syntax.clone(),
++                control_tokens: vec![],
++                content: OutputConfig {
++                    structured: false,
++                    start: crate::output::tagged::OutputStart::Reasoning,
++                    tools: tools.clone(),
++                },
++            });
++            let mut output = Accumulator::new("hy4-prefix-valid".into());
++            output
++                .apply(parser.push(Input::Text(&unclosed_prefix_then_valid[..split])).unwrap())
++                .unwrap();
++            output
++                .apply(parser.push(Input::Text(&unclosed_prefix_then_valid[split..])).unwrap())
++                .unwrap();
++            output.apply(parser.finish(Termination::Eos).unwrap()).unwrap();
++            output.finish().unwrap();
++            let msg = output.message();
++            let calls = msg["tool_calls"].as_array().unwrap();
++            assert_eq!(calls.len(), 1, "split {split}");
++            assert_eq!(calls[0]["function"]["name"], "read");
++            assert_eq!(calls[0]["function"]["arguments"], r#"{"path":"ok.py"}"#);
++            assert!(msg["content"].as_str().unwrap().contains("broken"));
++        }
++
++        // Strict tool with malformed key must still return Err and never degrade silently.
++        for bad_strict in [
++            "<tool_calls:opensource><tool_call:opensource>strict_edit<arg_key:opensource>path</tool_call:opensource></tool_calls:opensource>",
++            "<tool_calls:opensource><tool_call:opensource>strict_edit<arg_key:opensource></arg_key:opensource><arg_value:opensource>a</arg_value:opensource></tool_call:opensource></tool_calls:opensource>",
++            "<tool_calls:opensource><tool_call:opensource>strict_edit<arg_key:opensource>path</arg_key:opensource><arg_value:opensource>a</arg_value:opensource><arg_key:opensource>path</arg_key:opensource><arg_value:opensource>b</arg_value:opensource></tool_call:opensource></tool_calls:opensource>",
++        ] {
++            let mut parser = HyV4ArgumentTagOutput::new(OutputConfig {
++                start: crate::output::tagged::OutputStart::Content,
++                tools: tools.clone(),
++                ..config()
++            });
++            let res = parser
++                .push(Input::Text(bad_strict))
++                .and_then(|_| parser.finish(Termination::Eos));
++            assert!(res.is_err(), "strict malformed call must error: {bad_strict}");
++        }
++    }
++
++    #[test]
++    fn hy_v4_strict_eos_rejects_incomplete_value_and_in_json_string_while_preserving_recovery() {
++        let syntax = hy_v4_syntax(vec!["<tool_calls:opensource>".into()]);
++        let tools = vec![
++            json!({"type":"function", "function": {
++                "name":"strict_run", "strict":true,
++                "parameters":{
++                    "type":"object",
++                    "additionalProperties":false,
++                    "required":["text", "payload"],
++                    "properties":{
++                        "text":{"type":"string"},
++                        "payload":{
++                            "type":"object",
++                            "additionalProperties":false,
++                            "required":["msg"],
++                            "properties":{"msg":{"type":"string"}}
++                        }
++                    }
++                }
++            }}),
++            json!({"type":"function", "function": {
++                "name":"loose_run",
++                "parameters":{
++                    "type":"object",
++                    "properties":{
++                        "text":{"type":"string"},
++                        "payload":{
++                            "type":"object",
++                            "properties":{"msg":{"type":"string"}}
++                        }
++                    }
++                }
++            }}),
++        ];
++
++        let strict_incomplete_cases = [
++            // IncompleteValue at bare EOS
++            "<tool_calls:opensource><tool_call:opensource>strict_run<arg_key:opensource>text</arg_key:opensource><arg_value:opensource>unfinished",
++            // IncompleteValue with missing closing arg_value before closing tags
++            "<tool_calls:opensource><tool_call:opensource>strict_run<arg_key:opensource>text</arg_key:opensource><arg_value:opensource>unfinished</tool_call:opensource></tool_calls:opensource>",
++            "<tool_calls:opensource><tool_call:opensource>strict_run<arg_key:opensource>text</arg_key:opensource><arg_value:opensource>unfinished</tool_call:opensource>",
++            // InJsonString at bare EOS
++            "<tool_calls:opensource><tool_call:opensource>strict_run<arg_key:opensource>payload</arg_key:opensource><arg_value:opensource>{\"msg\":\"unfinished",
++            // InJsonString with missing closing arg_value before closing tags
++            "<tool_calls:opensource><tool_call:opensource>strict_run<arg_key:opensource>payload</arg_key:opensource><arg_value:opensource>{\"msg\":\"unfinished</tool_call:opensource></tool_calls:opensource>",
++            // InJsonString with literal closing tags inside the unterminated JSON string
++            "<tool_calls:opensource><tool_call:opensource>strict_run<arg_key:opensource>payload</arg_key:opensource><arg_value:opensource>{\"msg\":\"unfinished</arg_value:opensource></tool_call:opensource></tool_calls:opensource>",
++        ];
++
++        for wire in strict_incomplete_cases {
++            for split in wire.char_indices().map(|(at, _)| at).chain([wire.len()]) {
++                let mut parser = HyV4ArgumentTagOutput::new(OutputConfig {
++                    start: crate::output::tagged::OutputStart::Content,
++                    tools: tools.clone(),
++                    ..config()
++                });
++                let err = parser
++                    .push(Input::Text(&wire[..split]))
++                    .and_then(|_| parser.push(Input::Text(&wire[split..])))
++                    .and_then(|_| parser.finish(Termination::Eos))
++                    .expect_err(&format!(
++                        "strict incomplete EOS must error for {wire:?} at split {split}"
++                    ));
++                assert!(
++                    err.to_string().contains("incomplete strict HyV4 tool call"),
++                    "unexpected error for {wire:?} at split {split}: {err}"
++                );
++            }
++
++            // OutputPipeline end-to-end check at EOS.
++            let mut pipeline = crate::output::OutputPipeline::new(crate::output::OutputConfig {
++                syntax: syntax.clone(),
++                control_tokens: vec![],
++                content: OutputConfig {
++                    structured: false,
++                    start: crate::output::tagged::OutputStart::Content,
++                    tools: tools.clone(),
++                },
++            });
++            let err = pipeline
++                .push(Input::Text(wire))
++                .and_then(|_| pipeline.finish(Termination::Eos))
++                .expect_err(&format!("pipeline strict EOS must error for {wire:?}"));
++            assert!(
++                err.to_string().contains("incomplete strict HyV4 tool call"),
++                "unexpected pipeline error for {wire:?}: {err}"
++            );
++
++            // OutputLimit truncation continues to omit incomplete strict calls without error.
++            let mut limit_parser = HyV4ArgumentTagOutput::new(OutputConfig {
++                start: crate::output::tagged::OutputStart::Content,
++                tools: tools.clone(),
++                ..config()
++            });
++            let mut events = limit_parser.push(Input::Text(wire)).unwrap();
++            events.extend(limit_parser.finish(Termination::OutputLimit).unwrap());
++            assert!(
++                events.is_empty(),
++                "OutputLimit must omit incomplete strict call for {wire:?}: {events:?}"
++            );
++        }
++
++        // Valid strict call with literal closing tags inside both string value and JSON string.
++        let valid_strict = concat!(
++            "<tool_calls:opensource><tool_call:opensource>strict_run",
++            "<arg_key:opensource>text</arg_key:opensource><arg_value:opensource>a</tool_call:opensource>b</arg_value:opensource>",
++            "<arg_key:opensource>payload</arg_key:opensource><arg_value:opensource>{\"msg\":\"x</arg_value:opensource></tool_call:opensource>y\"}</arg_value:opensource>",
++            "</tool_call:opensource></tool_calls:opensource>"
++        );
++        for split in valid_strict
++            .char_indices()
++            .map(|(at, _)| at)
++            .chain([valid_strict.len()])
++        {
++            let mut parser = HyV4ArgumentTagOutput::new(OutputConfig {
++                start: crate::output::tagged::OutputStart::Content,
++                tools: tools.clone(),
++                ..config()
++            });
++            let mut output = Accumulator::new("hy4-valid-strict".into());
++            output
++                .apply(parser.push(Input::Text(&valid_strict[..split])).unwrap())
++                .unwrap();
++            output
++                .apply(parser.push(Input::Text(&valid_strict[split..])).unwrap())
++                .unwrap();
++            output
++                .apply(parser.finish(Termination::Eos).unwrap())
++                .unwrap();
++            output.finish().unwrap();
++            let msg = output.message();
++            let calls = msg["tool_calls"].as_array().unwrap();
++            assert_eq!(calls.len(), 1, "split {split}");
++            assert_eq!(calls[0]["function"]["name"], "strict_run");
++            let args: Value =
++                serde_json::from_str(calls[0]["function"]["arguments"].as_str().unwrap()).unwrap();
++            assert_eq!(
++                args,
++                json!({
++                    "text": "a</tool_call:opensource>b",
++                    "payload": {"msg": "x</arg_value:opensource></tool_call:opensource>y"}
++                }),
++                "split {split}"
++            );
++        }
++
++        // Non-strict incomplete value and in-JSON-string shapes still degrade to content at EOS.
++        for loose_wire in [
++            "<tool_calls:opensource><tool_call:opensource>loose_run<arg_key:opensource>text</arg_key:opensource><arg_value:opensource>unfinished</tool_call:opensource></tool_calls:opensource>",
++            "<tool_calls:opensource><tool_call:opensource>loose_run<arg_key:opensource>payload</arg_key:opensource><arg_value:opensource>{\"msg\":\"unfinished</tool_call:opensource></tool_calls:opensource>",
++        ] {
++            let mut parser = HyV4ArgumentTagOutput::new(OutputConfig {
++                start: crate::output::tagged::OutputStart::Content,
++                tools: tools.clone(),
++                ..config()
++            });
++            let mut output = Accumulator::new("hy4-loose-incomplete".into());
++            output
++                .apply(parser.push(Input::Text(loose_wire)).unwrap())
++                .unwrap();
++            output
++                .apply(parser.finish(Termination::Eos).unwrap())
++                .unwrap();
++            output.finish().unwrap();
++            let msg = output.message();
++            assert!(
++                msg["tool_calls"].is_null(),
++                "non-strict incomplete call must not execute tool: {msg}"
++            );
++            assert_eq!(msg["content"], loose_wire);
++        }
++    }
+ }
+diff --git a/helios/src/output/chatml.rs b/helios/src/output/chatml.rs
+index 4fbda7e2..076481a8 100644
+--- a/helios/src/output/chatml.rs
++++ b/helios/src/output/chatml.rs
+@@ -131,6 +131,9 @@ fn parse_tool(
+         Candidate::Complete(calls) => Ok(calls),
+         Candidate::InJsonString => Err("incomplete JSON parameter".into()),
+         Candidate::IncompleteValue => Err("unterminated tool parameter value".into()),
++        Candidate::Malformed | Candidate::MalformedPrefix(_) => {
++            Err("malformed function-tag tool call".into())
++        }
+     }
+ }
+ 
+diff --git a/helios/src/output/gemma_call.rs b/helios/src/output/gemma_call.rs
+index 30cf4030..0b3519ce 100644
+--- a/helios/src/output/gemma_call.rs
++++ b/helios/src/output/gemma_call.rs
+@@ -418,6 +418,9 @@ impl super::tagged::ToolDialect for GemmaCall {
+             Candidate::Complete(calls) => Ok(calls),
+             Candidate::IncompleteValue => Err("unterminated tool call string".into()),
+             Candidate::InJsonString => Err("incomplete JSON argument".into()),
++            Candidate::Malformed | Candidate::MalformedPrefix(_) => {
++                Err("malformed Gemma tool call".into())
++            }
+         }
+     }
+     fn parse_candidate(body: &str, tools: &[Value]) -> Result<Candidate> {
+@@ -434,6 +437,9 @@ impl super::tagged::ToolDialect for GemmaCall {
+             Candidate::Complete(calls) => Ok(calls),
+             Candidate::IncompleteValue => Err("unterminated tool call string".into()),
+             Candidate::InJsonString => Err("incomplete JSON argument".into()),
++            Candidate::Malformed | Candidate::MalformedPrefix(_) => {
++                Err("malformed Gemma tool call".into())
++            }
+         }
+     }
+ }
+diff --git a/helios/src/output/tagged.rs b/helios/src/output/tagged.rs
+index 9befafbe..642673a2 100644
+--- a/helios/src/output/tagged.rs
++++ b/helios/src/output/tagged.rs
+@@ -34,6 +34,13 @@ pub enum Candidate {
+     InJsonString,
+     /// Apparent closing tag appeared inside an open non-JSON argument value.
+     IncompleteValue,
++    /// Non-strict tool call envelope is syntactically malformed and degrades to
++    /// plain content without executing a tool call.
++    Malformed,
++    /// Leading `0..offset` bytes form a malformed non-strict call prefix before
++    /// another call opener at `offset`; emit `0..offset` as plain content and
++    /// continue parsing from `offset`.
++    MalformedPrefix(usize),
+ }
+ 
+ pub trait ToolDialect {
+@@ -46,10 +53,16 @@ pub trait ToolDialect {
+     /// True when the entire tool body is a single JSON value, so `TaggedTools` tracks
+     /// JSON string boundaries incrementally in O(n) rather than rescanning from byte 0.
+     const JSON_BODY: bool = false;
++    /// True when malformed or incomplete non-strict calls at EOS route through
++    /// `parse_eos_fallback` so they degrade to plain content instead of aborting
++    /// the stream with an error.
++    const RECOVER_MALFORMED_AS_CONTENT: bool = false;
+     fn parse(body: &str, tools: &[Value]) -> Result<Vec<(String, String)>>;
+     /// Evaluates whether `body` before a candidate closing tag completes a call,
+-    /// sits inside an open JSON string (`Candidate::InJsonString`), or sits inside
+-    /// an open non-JSON argument value (`Candidate::IncompleteValue`).
++    /// sits inside an open JSON string (`Candidate::InJsonString`), sits inside
++    /// an open non-JSON argument value (`Candidate::IncompleteValue`), or degrades
++    /// a malformed non-strict envelope to plain content (`Candidate::Malformed` or
++    /// `Candidate::MalformedPrefix`).
+     fn parse_candidate(body: &str, tools: &[Value]) -> Result<Candidate> {
+         Self::parse(body, tools).map(Candidate::Complete)
+     }
+@@ -64,6 +77,11 @@ pub trait ToolDialect {
+     /// Parse an unclosed call body at natural end-of-sequence (`Termination::Eos`).
+     /// Accepts only structurally complete, self-delimited, non-strict calls.
+     fn parse_eos(body: &str, tools: &[Value]) -> Result<Vec<(String, String)>>;
++    /// Parse an unclosed call body at natural EOS with optional non-strict content
++    /// degradation (`Ok(None)` preserves raw text as content without executing a call).
++    fn parse_eos_fallback(body: &str, tools: &[Value]) -> Result<Option<Vec<(String, String)>>> {
++        Self::parse_eos(body, tools).map(Some)
++    }
+     /// Whether text beginning with `OPEN` or the function opener starts a call
+     /// rather than mentioning the tag in prose; `None` until more text decides.
+     fn starts_call(_text: &str) -> Option<bool> {
+@@ -235,6 +253,9 @@ impl<D: ToolDialect> ReasoningParser for ThinkReasoning<D> {
+ pub struct TaggedTools<D: ToolDialect> {
+     dialect: std::marker::PhantomData<D>,
+     buffer: String,
++    opened_with: String,
++    start: usize,
++    content_spans: Vec<Option<std::ops::Range<usize>>>,
+     close: String,
+     search_from: usize,
+     in_json_string: bool,
+@@ -298,6 +319,8 @@ impl<D: ToolDialect> TaggedTools<D> {
+                 | Termination::OutputLimit
+         ) {
+             EosDecision::Omit
++        } else if D::RECOVER_MALFORMED_AS_CONTENT {
++            EosDecision::ParseEos
+         } else if !self.confirmed || self.in_json_string || self.in_value {
+             EosDecision::Reject
+         } else {
+@@ -338,6 +361,7 @@ impl<D: ToolDialect> ToolCallParser for TaggedTools<D> {
+         if self.buffer.len() > 1024 * 1024 {
+             return Err("tool call exceeds the 1 MiB parser bound".into());
+         }
++        let mut prefix_events = Vec::new();
+         let calls = loop {
+             if self.in_json_string {
+                 while self.search_from < self.buffer.len() {
+@@ -353,7 +377,10 @@ impl<D: ToolDialect> ToolCallParser for TaggedTools<D> {
+                     }
+                 }
+                 if self.in_json_string {
+-                    return Ok(Progress::default());
++                    return Ok(Progress {
++                        events: prefix_events,
++                        remainder: None,
++                    });
+                 }
+             }
+             if self.in_value {
+@@ -364,7 +391,10 @@ impl<D: ToolDialect> ToolCallParser for TaggedTools<D> {
+                     }
+                     Err(advance) => {
+                         self.search_from += advance;
+-                        return Ok(Progress::default());
++                        return Ok(Progress {
++                            events: prefix_events,
++                            remainder: None,
++                        });
+                     }
+                 }
+             }
+@@ -395,7 +425,10 @@ impl<D: ToolDialect> ToolCallParser for TaggedTools<D> {
+                 if self.in_json_string {
+                     continue;
+                 }
+-                return Ok(Progress::default());
++                return Ok(Progress {
++                    events: prefix_events,
++                    remainder: None,
++                });
+             };
+             let prev = self.search_from;
+             let end = prev + end;
+@@ -419,6 +452,9 @@ impl<D: ToolDialect> ToolCallParser for TaggedTools<D> {
+             }
+             match D::parse_candidate(&self.buffer[..end], &self.tools)? {
+                 Candidate::Complete(calls) => {
++                    let consumed_raw = self.opened_with.len() + self.search_from;
++                    self.opened_with.clear();
++                    self.start += consumed_raw;
+                     self.buffer.drain(..self.search_from);
+                     self.search_from = 0;
+                     self.in_json_string = false;
+@@ -427,12 +463,62 @@ impl<D: ToolDialect> ToolCallParser for TaggedTools<D> {
+                     self.outer_closed = outer_closed;
+                     break calls;
+                 }
++                Candidate::Malformed => {
++                    let mut raw = std::mem::take(&mut self.opened_with);
++                    raw.push_str(&self.buffer[..self.search_from]);
++                    if !raw.is_empty() {
++                        let span = self.start..self.start + raw.len();
++                        self.start += raw.len();
++                        self.content_spans.push(Some(span));
++                        prefix_events.push(Event::Content(raw));
++                    }
++                    self.buffer.drain(..self.search_from);
++                    self.search_from = 0;
++                    self.in_json_string = false;
++                    self.in_value = false;
++                    self.escaped = false;
++                    self.outer_closed = outer_closed;
++                    break Vec::new();
++                }
++                Candidate::MalformedPrefix(prefix_len) if prefix_len > 0 && prefix_len < end => {
++                    let mut raw = std::mem::take(&mut self.opened_with);
++                    raw.push_str(&self.buffer[..prefix_len]);
++                    if !raw.is_empty() {
++                        let span = self.start..self.start + raw.len();
++                        self.start += raw.len();
++                        self.content_spans.push(Some(span));
++                        prefix_events.push(Event::Content(raw));
++                    }
++                    self.buffer.drain(..prefix_len);
++                    self.search_from = 0;
++                    self.in_json_string = false;
++                    self.in_value = false;
++                    self.escaped = false;
++                }
++                Candidate::MalformedPrefix(_) => {
++                    let mut raw = std::mem::take(&mut self.opened_with);
++                    raw.push_str(&self.buffer[..self.search_from]);
++                    if !raw.is_empty() {
++                        let span = self.start..self.start + raw.len();
++                        self.start += raw.len();
++                        self.content_spans.push(Some(span));
++                        prefix_events.push(Event::Content(raw));
++                    }
++                    self.buffer.drain(..self.search_from);
++                    self.search_from = 0;
++                    self.in_json_string = false;
++                    self.in_value = false;
++                    self.escaped = false;
++                    self.outer_closed = outer_closed;
++                    break Vec::new();
++                }
+                 Candidate::InJsonString => self.in_json_string = true,
+                 Candidate::IncompleteValue => self.in_value = true,
+             }
+         };
++        prefix_events.extend(self.emit_calls(calls));
+         Ok(Progress {
+-            events: self.emit_calls(calls),
++            events: prefix_events,
+             remainder: Some(std::mem::take(&mut self.buffer)),
+         })
+     }
+@@ -444,12 +530,32 @@ impl<D: ToolDialect> ToolCallParser for TaggedTools<D> {
+         self.in_value = false;
+         self.escaped = false;
+         match decision {
+-            EosDecision::Omit => Ok(vec![]),
+-            EosDecision::Reject => Err(Self::incomplete_error()),
+-            EosDecision::ParseEos => {
+-                let calls = D::parse_eos(&body, &self.tools)?;
+-                Ok(self.emit_calls(calls))
++            EosDecision::Omit => {
++                self.opened_with.clear();
++                Ok(vec![])
+             }
++            EosDecision::Reject => {
++                self.opened_with.clear();
++                Err(Self::incomplete_error())
++            }
++            EosDecision::ParseEos => match D::parse_eos_fallback(&body, &self.tools)? {
++                Some(calls) => {
++                    self.opened_with.clear();
++                    Ok(self.emit_calls(calls))
++                }
++                None => {
++                    let mut raw = std::mem::take(&mut self.opened_with);
++                    raw.push_str(&body);
++                    if raw.is_empty() {
++                        Ok(vec![])
++                    } else {
++                        let span = self.start..self.start + raw.len();
++                        self.start += raw.len();
++                        self.content_spans.push(Some(span));
++                        Ok(vec![Event::Content(raw)])
++                    }
++                }
++            },
+         }
+     }
+ }
+@@ -573,6 +679,9 @@ impl<D: ToolDialect> ModelOutput for TaggedOutput<D> {
+             tool: (config.start == OutputStart::ToolBody).then(|| TaggedTools {
+                 dialect: std::marker::PhantomData,
+                 buffer: String::new(),
++                opened_with: String::new(),
++                start: 0,
++                content_spans: Vec::new(),
+                 close: D::CLOSE.to_owned(),
+                 search_from: 0,
+                 in_json_string: false,
+@@ -608,8 +717,16 @@ impl<D: ToolDialect> ModelOutput for TaggedOutput<D> {
+         self.spans.clone()
+     }
+     fn consumed_bytes(&self) -> usize {
+-        // Nested reasoning/tool buffers cannot become content, even before their close marker.
+-        self.received - self.buffer.len()
++        // Dialects that can degrade malformed tool buffers to content must retain
++        // pending logprob entries until the tool envelope resolves.
++        let tool_held = if D::RECOVER_MALFORMED_AS_CONTENT {
++            self.tool
++                .as_ref()
++                .map_or(0, |tool| tool.opened_with.len() + tool.buffer.len())
++        } else {
++            0
++        };
++        self.received.saturating_sub(self.buffer.len() + tool_held)
+     }
+     fn push(&mut self, input: Input<'_>) -> Result<Vec<Event>> {
+         self.spans.clear();
+@@ -671,7 +788,9 @@ impl<D: ToolDialect> ModelOutput for TaggedOutput<D> {
+         match self.mode {
+             Mode::Reasoning => output.extend(self.reasoning.finish(cause)?),
+             Mode::Tool => {
+-                let events = self.tool.as_mut().unwrap().finish(cause)?;
++                let tool = self.tool.as_mut().unwrap();
++                let events = tool.finish(cause)?;
++                self.spans.extend(tool.content_spans.drain(..));
+                 self.calls += events
+                     .iter()
+                     .filter(|event| matches!(event, Event::ToolBegin { .. }))
+@@ -725,7 +844,10 @@ impl<D: ToolDialect> TaggedOutput<D> {
+                         self.reasoning.end = self.received;
+                         self.reasoning.push(Input::Text(&text))?
+                     } else {
+-                        self.tool.as_mut().unwrap().push(Input::Text(&text))?
++                        let tool = self.tool.as_mut().unwrap();
++                        let progress = tool.push(Input::Text(&text))?;
++                        self.spans.extend(tool.content_spans.drain(..));
++                        progress
+                     };
+                     self.calls += progress
+                         .events
+@@ -895,6 +1017,7 @@ impl<D: ToolDialect> TaggedOutput<D> {
+                             self.spans.push(Some(start..start + prefix.len()));
+                             output.push(Event::Content(prefix.to_owned()));
+                         }
++                        let tool_start = (self.received - self.buffer.len()) + at;
+                         self.buffer.drain(
+                             ..at + if bare_function {
+                                 0
+@@ -909,6 +1032,13 @@ impl<D: ToolDialect> TaggedOutput<D> {
+                             self.tool = Some(TaggedTools {
+                                 dialect: std::marker::PhantomData,
+                                 buffer: String::new(),
++                                opened_with: if bare_function {
++                                    String::new()
++                                } else {
++                                    self.tool_open.clone()
++                                },
++                                start: tool_start,
++                                content_spans: Vec::new(),
+                                 close: self.tool_close.clone(),
+                                 search_from: 0,
+                                 in_json_string: false,
+@@ -1303,6 +1433,9 @@ mod tests {
+         let mut tools = TaggedTools::<MultiCallDialect> {
+             dialect: std::marker::PhantomData,
+             buffer: "a".into(),
++            opened_with: String::new(),
++            start: 0,
++            content_spans: Vec::new(),
+             close: MultiCallDialect::CLOSE.into(),
+             search_from: 0,
+             in_json_string: true,
+@@ -1347,6 +1480,9 @@ mod tests {
+         let mut single = TaggedTools::<FunctionTags<true>> {
+             dialect: std::marker::PhantomData,
+             buffer: String::new(),
++            opened_with: String::new(),
++            start: 0,
++            content_spans: Vec::new(),
+             close: FunctionTags::<true>::CLOSE.into(),
+             search_from: 0,
+             in_json_string: false,
+@@ -1363,6 +1499,9 @@ mod tests {
+         let mut streamed = TaggedTools::<FunctionTags<true>> {
+             dialect: std::marker::PhantomData,
+             buffer: String::new(),
++            opened_with: String::new(),
++            start: 0,
++            content_spans: Vec::new(),
+             close: FunctionTags::<true>::CLOSE.into(),
+             search_from: 0,
+             in_json_string: false,
+@@ -1482,6 +1621,9 @@ mod tests {
+         let make_tools = |tools: Arc<[Value]>| TaggedTools::<TaggedJson> {
+             dialect: std::marker::PhantomData,
+             buffer: String::new(),
++            opened_with: String::new(),
++            start: 0,
++            content_spans: Vec::new(),
+             close: "</tool_call>".into(),
+             search_from: 0,
+             in_json_string: false,
+diff --git a/helios/src/server/protocol/tests.rs b/helios/src/server/protocol/tests.rs
+index 92690d3a..1f02bed8 100644
+--- a/helios/src/server/protocol/tests.rs
++++ b/helios/src/server/protocol/tests.rs
+@@ -5392,3 +5392,219 @@ fn required_tool_choice_returns_length_on_output_limit_and_errors_on_eos() {
+     assert_eq!(crate::server::request::structured_output_thinking_budget(256), Some(96));
+     assert_eq!(crate::server::request::structured_output_thinking_budget(4096), Some(3840));
+ }
++
++#[test]
++fn hy_v4_malformed_keys_complete_sse_wire_cleanly_across_chat_messages_and_responses() {
++    use crate::{
++        model::contract::{ReasoningParser, ReasoningParserKind, ToolParser, ToolParserKind},
++        output::{Input as OutputInput, OutputConfig, OutputPipeline, tagged},
++    };
++
++    let mut syntax = crate::model::testing::metadata().frontend;
++    syntax.reasoning = Some(ReasoningParser {
++        kind: ReasoningParserKind::ThinkTags,
++        open: "<think:opensource>".into(),
++        close: "</think:opensource>".into(),
++        wrapping_newlines: 0,
++        terminal_markers: vec!["<tool_calls:opensource>".into()],
++    });
++    syntax.tools = Some(ToolParser {
++        kind: ToolParserKind::HyV4ArgumentTags,
++        wrapping_newlines: 0,
++        tag_separator: String::new(),
++        open: String::new(),
++        close: String::new(),
++        args_marker: String::new(),
++        call_id_marker: String::new(),
++    });
++    let tool_defs = vec![
++        json!({"type":"function","function":{"name":"read","parameters":{"type":"object","properties":{"path":{"type":"string"}}}}}),
++        json!({"type":"function","function":{"name":"edit","parameters":{"type":"object","properties":{"path":{"type":"string"}}}}}),
++    ];
++    let inf_tools = vec![
++        inference::Tool {
++            name: "read".into(),
++            namespace: None,
++            namespace_description: None,
++            description: String::new(),
++            parameters: json!({"type":"object","properties":{"path":{"type":"string"}}}),
++            raw_parameters: None,
++            declared_parameters: true,
++            defer_loading: false,
++            strict: false,
++            custom: false,
++            grammar: None,
++        },
++        inference::Tool {
++            name: "edit".into(),
++            namespace: None,
++            namespace_description: None,
++            description: String::new(),
++            parameters: json!({"type":"object","properties":{"path":{"type":"string"}}}),
++            raw_parameters: None,
++            declared_parameters: true,
++            defer_loading: false,
++            strict: false,
++            custom: false,
++            grammar: None,
++        },
++    ];
++
++    // Synthetic reproductions of malformed non-strict key error patterns (corrupt only -> clean
++    // stop, 0 tool calls) plus mixed valid+corrupt block (clean tool_calls, only valid call
++    // executed).
++    let cases: &[(&str, &str, usize)] = &[
++        (
++            "unterminated_key",
++            "Plan.</think:opensource>Applying fixes.<tool_calls:opensource><tool_call:opensource>edit<arg_key:opensource>path</tool_call:opensource></tool_calls:opensource>",
++            0,
++        ),
++        (
++            "duplicate_key_read",
++            "Read cli.py and card.py.</think:opensource><tool_calls:opensource><tool_call:opensource>read<arg_key:opensource>path</arg_key:opensource><arg_value:opensource>cli.py</arg_value:opensource><arg_key:opensource>path</arg_key:opensource><arg_value:opensource>card.py</arg_value:opensource></tool_call:opensource></tool_calls:opensource>",
++            0,
++        ),
++        (
++            "empty_key_read",
++            "Read full file.</think:opensource><tool_calls:opensource><tool_call:opensource>read<arg_key:opensource></arg_key:opensource><arg_value:opensource>f.py</arg_value:opensource></tool_call:opensource></tool_calls:opensource>",
++            0,
++        ),
++        (
++            "duplicate_key_edit",
++            "Edit file.</think:opensource><tool_calls:opensource><tool_call:opensource>edit<arg_key:opensource>path</arg_key:opensource><arg_value:opensource>a.py</arg_value:opensource><arg_key:opensource>path</arg_key:opensource><arg_value:opensource>b.py</arg_value:opensource></tool_call:opensource></tool_calls:opensource>",
++            0,
++        ),
++        (
++            "empty_key_no_reasoning",
++            "</think:opensource><tool_calls:opensource><tool_call:opensource>edit<arg_key:opensource></arg_key:opensource><arg_value:opensource>c.py</arg_value:opensource></tool_call:opensource></tool_calls:opensource>",
++            0,
++        ),
++        (
++            "mixed_valid_and_corrupt_sibling",
++            "Plan.</think:opensource><tool_calls:opensource><tool_call:opensource>read<arg_key:opensource>path</arg_key:opensource><arg_value:opensource>good.py</arg_value:opensource></tool_call:opensource><tool_call:opensource>edit<arg_key:opensource>unterminated</tool_call:opensource></tool_calls:opensource>",
++            1,
++        ),
++    ];
++
++    for protocol in [Protocol::Chat, Protocol::Messages, Protocol::Responses] {
++        for &(label, wire, expected_calls) in cases {
++            let mut parser = OutputPipeline::new(OutputConfig {
++                syntax: syntax.clone(),
++                control_tokens: vec![],
++                content: tagged::OutputConfig {
++                    structured: false,
++                    start: tagged::OutputStart::Reasoning,
++                    tools: tool_defs.clone(),
++                },
++            });
++            let mut enc = Encoder::new(
++                protocol,
++                format!("hy4-wire-{label}"),
++                "hy4.1-flash".into(),
++                1,
++                1,
++                vec![PromptUsage {
++                    tokens: 64,
++                    image_tokens: 0,
++                }],
++                inf_tools.clone(),
++                ToolChoice::Auto,
++                true,
++                true,
++                json!({}),
++            );
++            let mut frames = enc.start();
++            for ch in wire.chars() {
++                let piece = ch.to_string();
++                let events = parser.push(OutputInput::Text(&piece)).unwrap();
++                frames.extend(enc.apply(0, events).unwrap());
++            }
++            let tail = parser.finish(Termination::Eos).unwrap();
++            frames.extend(enc.apply(0, tail).unwrap());
++            frames.extend(enc.finish(0, Termination::Eos, 42, 10, None).unwrap());
++
++            // No frame may carry a server_error payload.
++            assert!(
++                frames.iter().all(|f| f.data.get("error").is_none()),
++                "{protocol:?} {label} emitted error frame"
++            );
++            let resp = enc.response();
++            match protocol {
++                Protocol::Chat => {
++                    let expected_fin = if expected_calls > 0 { "tool_calls" } else { "stop" };
++                    assert_eq!(resp["choices"][0]["finish_reason"], expected_fin, "{label}");
++                    assert_eq!(resp["usage"]["prompt_tokens"], 64, "{label}");
++                    assert_eq!(resp["usage"]["completion_tokens"], 42, "{label}");
++                    assert!(frames.last().unwrap().done, "{label} missing [DONE]");
++                    let calls = resp["choices"][0]["message"]["tool_calls"]
++                        .as_array()
++                        .map_or(0, Vec::len);
++                    assert_eq!(calls, expected_calls, "{label}");
++                }
++                Protocol::Messages => {
++                    let expected_stop = if expected_calls > 0 { "tool_use" } else { "end_turn" };
++                    assert_eq!(resp["stop_reason"], expected_stop, "{label}");
++                    assert_eq!(frames.last().unwrap().data["type"], "message_stop", "{label}");
++                    let calls = resp["content"]
++                        .as_array()
++                        .unwrap()
++                        .iter()
++                        .filter(|b| b["type"] == "tool_use")
++                        .count();
++                    assert_eq!(calls, expected_calls, "{label}");
++                }
++                Protocol::Responses => {
++                    assert_eq!(resp["status"], "completed", "{label}");
++                    assert_eq!(
++                        frames.last().unwrap().data["type"],
++                        "response.completed",
++                        "{label}"
++                    );
++                    let calls = resp["output"]
++                        .as_array()
++                        .unwrap()
++                        .iter()
++                        .filter(|b| b["type"] == "function_call")
++                        .count();
++                    assert_eq!(calls, expected_calls, "{label}");
++                }
++                _ => unreachable!(),
++            }
++        }
++    }
++
++    // ToolChoice::Required still rejects when the only call is malformed (zero valid calls).
++    let mut parser = OutputPipeline::new(OutputConfig {
++        syntax,
++        control_tokens: vec![],
++        content: tagged::OutputConfig {
++            structured: false,
++            start: tagged::OutputStart::Reasoning,
++            tools: tool_defs,
++        },
++    });
++    let mut enc = Encoder::new(
++        Protocol::Chat,
++        "hy4-req-malformed".into(),
++        "hy4.1-flash".into(),
++        1,
++        1,
++        vec![PromptUsage {
++            tokens: 16,
++            image_tokens: 0,
++        }],
++        inf_tools,
++        ToolChoice::Required,
++        true,
++        true,
++        json!({}),
++    );
++    let _ = enc.start();
++    let bad = "Plan.</think:opensource><tool_calls:opensource><tool_call:opensource>edit<arg_key:opensource>path</tool_call:opensource></tool_calls:opensource>";
++    let ev = parser.push(OutputInput::Text(bad)).unwrap();
++    enc.apply(0, ev).unwrap();
++    let tail = parser.finish(Termination::Eos).unwrap();
++    enc.apply(0, tail).unwrap();
++    let err = enc.finish(0, Termination::Eos, 12, 0, None).unwrap_err();
++    assert!(err.to_string().contains("required tool choice was not satisfied"));
++}

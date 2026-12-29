@@ -25,9 +25,9 @@ device=0
 
 For the automated path run `./install.sh` or a [profile wrapper](../recipes/README.md). For a manual build continue below.
 
-## 2. Clone public bases and apply verified v1.3.1 patches
+## 2. Clone public bases and apply verified v1.3.2 patches
 
-Read [ENGINE_PIN.json](../ENGINE_PIN.json) and [patches/install-pins.json](../patches/install-pins.json) before cloning. Both upstream repositories are public; no private GitHub access is needed. Verify the bundled patch digests first, apply the three engine patches plus the single target-architecture recipe patch, and confirm the exact `git write-tree` hashes. Never substitute an unverified branch tip.
+Read [ENGINE_PIN.json](../ENGINE_PIN.json) and [patches/install-pins.json](../patches/install-pins.json) before cloning. Both upstream repositories are public; no private GitHub access is needed. Verify the bundled patch digests first, apply the four ordered engine patches plus the single target-architecture recipe patch, and confirm the exact `git write-tree` hashes. Never substitute an unverified branch tip.
 
 Select `recipes_patch` and `recipes_tree` for your GPU:
 
@@ -45,7 +45,7 @@ mkdir -p "$work/cores" "$work/weights"
 #   recipes_tree=c8cbeb37ae5b84096e177984e6cd2eb8996c0073
 recipes_patch=recipes-rtx.patch
 recipes_tree=4a951d01c2cf730e6fe43c57fbf313f2652281f6
-runtime_tree=2a7319eae2fc1818620746647c99707cf517172d
+runtime_tree=ff1ed73cc92133e6a21d8dd3ad033983c9084388
 
 recipes="$work/hyperflare-recipes"
 runtime="$work/hyperflare-inference"
@@ -55,16 +55,17 @@ git -C "$recipes" checkout --detach 50f7e6aa9b6c5182331c9f6e1479623bb8222491
 git -C "$recipes" apply --index "$kit/patches/$recipes_patch"
 test "$(git -C "$recipes" write-tree)" = "$recipes_tree"
 git -C "$recipes" -c user.name='Hy4.1-Flash Installer' -c user.email='hy41-installer@localhost' \
-  commit --no-gpg-sign -m 'Apply verified Hy4.1-Flash v1.3.1 patches'
+  commit --no-gpg-sign -m 'Apply verified Hy4.1-Flash v1.3.2 patches'
 
 git clone https://github.com/NVIDIA/hyperflare-inference.git "$runtime"
 git -C "$runtime" checkout --detach bdf5b56842e610a28c72d32d6b3b3f5afd42b9be
 git -C "$runtime" apply --index "$kit/patches/01-engine-hy-v4-parser.patch"
 git -C "$runtime" apply --index "$kit/patches/02-engine-budget.patch"
 git -C "$runtime" apply --index "$kit/patches/03-engine-lock.patch"
+git -C "$runtime" apply --index "$kit/patches/04-engine-hy-v4-streaming-fix.patch"
 test "$(git -C "$runtime" write-tree)" = "$runtime_tree"
 git -C "$runtime" -c user.name='Hy4.1-Flash Installer' -c user.email='hy41-installer@localhost' \
-  commit --no-gpg-sign -m 'Apply verified Hy4.1-Flash v1.3.1 patches'
+  commit --no-gpg-sign -m 'Apply verified Hy4.1-Flash v1.3.2 patches'
 
 test -f "$recipes/hyperflare_recipes/recipes/hy41_flash/recipe.py"
 grep -q HY_V4_ARGUMENT_TAGS "$runtime/ignition/preparation/runtime_core_pb2.py"

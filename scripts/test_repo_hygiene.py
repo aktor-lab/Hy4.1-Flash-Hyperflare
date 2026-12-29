@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline gates for Hy4.1-Flash v1.3.1 copy, patches, profiles and banner assets."""
+"""Offline gates for Hy4.1-Flash v1.3.2 copy, patches, profiles and banner assets."""
 
 import hashlib
 import json
@@ -19,10 +19,10 @@ import zlib
 ROOT = Path(__file__).resolve().parents[1]
 passed = failed = 0
 
-INSTALL_PINS_SHA256 = "1c772ad8870793a88634c75193cb6eb3604e8ff4f186741c8ade3cd5c4984ce2"
+INSTALL_PINS_SHA256 = "855a0ec5c09f30564f2d037339fac37530c0b55adb721a9ed3e4da64a1250a12"
 PUBLIC_ENGINE_REPO = "https://github.com/NVIDIA/hyperflare-inference.git"
 PUBLIC_ENGINE_BASE = "bdf5b56842e610a28c72d32d6b3b3f5afd42b9be"
-PUBLIC_ENGINE_TREE = "2a7319eae2fc1818620746647c99707cf517172d"
+PUBLIC_ENGINE_TREE = "ff1ed73cc92133e6a21d8dd3ad033983c9084388"
 PUBLIC_RECIPES_REPO = "https://github.com/local-inference-lab/hyperflare-blackwell-recipes.git"
 PUBLIC_RECIPES_BASE = "50f7e6aa9b6c5182331c9f6e1479623bb8222491"
 RTX_RECIPES_COMMIT = "ea2b841d3071dff94b12c6b4e96a430f7b6323b7"
@@ -82,6 +82,7 @@ def verify_bundled_patches():
             "01-engine-hy-v4-parser.patch",
             "02-engine-budget.patch",
             "03-engine-lock.patch",
+            "04-engine-hy-v4-streaming-fix.patch",
         ],
         "unexpected engine patch list",
     )
@@ -107,7 +108,7 @@ def verify_bundled_patches():
         require(m is not None, f"malformed patches/SHA256SUMS line: {line!r}")
         sums_map[m.group(2)] = m.group(1)
     require(sums_map == sha_map, "patches/SHA256SUMS disagrees with patches/install-pins.json")
-    require(len(sha_map) == 5, "expected exactly 5 bundled patches")
+    require(len(sha_map) == 6, "expected exactly 6 bundled patches")
 
     secret_re = re.compile(
         r"(?:ghp_|gho_|github_pat_|hf_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|"
@@ -172,8 +173,8 @@ def verify_pins():
         p, "schema", "release_version", "release_status", "target_repo", "authors", "model",
         "recipes", "runtime", "quant", "fidelity", "memory", "optional_offload_32gb", "live_speed",
     )
-    require(p["release_version"] == "v1.3.1" and p["release_status"] == "v1.3.1",
-            "expected v1.3.1 release status")
+    require(p["release_version"] == "v1.3.2" and p["release_status"] == "v1.3.2",
+            "expected v1.3.2 release status")
     for section, key, value in (
         ("model", "base_repo", "tencent/Hy4.1-flash"),
         ("model", "context", 1048576),
@@ -470,7 +471,7 @@ def verify_manifest():
         "engine", "quant", "variants", "thinking",
     )
     pin = read_json("ENGINE_PIN.json")
-    require(data["aktor_manifest"] == 1 and data["status"] == "v1.3.1", "unexpected manifest")
+    require(data["aktor_manifest"] == 1 and data["status"] == "v1.3.2", "unexpected manifest")
     require(pin["runtime"]["reconstructed_from_commit"].startswith(data["engine"]["version"]),
             "runtime mismatch")
     require(pin["quant"]["repo"] in data["model_aliases"], "missing HF alias")
@@ -777,7 +778,7 @@ def main():
             check(f"JSON {path}", lambda p=path: read_json(p))
     check("bundled patches and pins", verify_bundled_patches)
     check("zero private repo URLs", verify_no_private_repo_urls)
-    check("v1.3.1 pins and receipts", verify_pins)
+    check("v1.3.2 pins and receipts", verify_pins)
     check("negative claim guards", verify_negative_claim_guards)
     check("aktor manifest", verify_manifest)
     check("banner copy", verify_copy)

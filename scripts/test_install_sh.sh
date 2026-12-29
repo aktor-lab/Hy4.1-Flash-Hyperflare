@@ -97,7 +97,7 @@ case ${0##*/} in
                 echo "4a951d01c2cf730e6fe43c57fbf313f2652281f6"
               fi
             else
-              echo "${TEST_RUNTIME_WRITE_TREE:-2a7319eae2fc1818620746647c99707cf517172d}"
+              echo "${TEST_RUNTIME_WRITE_TREE:-ff1ed73cc92133e6a21d8dd3ad033983c9084388}"
             fi ;;
           -c)
             # git -C <dir> -c user.name=... -c user.email=... commit ...
@@ -108,7 +108,7 @@ case ${0##*/} in
                 echo "4a951d01c2cf730e6fe43c57fbf313f2652281f6" > "$dir/.head_tree"
               fi
             else
-              echo "2a7319eae2fc1818620746647c99707cf517172d" > "$dir/.head_tree"
+              echo "ff1ed73cc92133e6a21d8dd3ad033983c9084388" > "$dir/.head_tree"
             fi ;;
           rev-parse)
             arg=$4
@@ -196,7 +196,8 @@ for gpu in pro6000 spark; do
       '01-engine-hy-v4-parser.patch' \
       '02-engine-budget.patch' \
       '03-engine-lock.patch' \
-      '2a7319eae2fc1818620746647c99707cf517172d' \
+      '04-engine-hy-v4-streaming-fix.patch' \
+      'ff1ed73cc92133e6a21d8dd3ad033983c9084388' \
       'https://github.com/local-inference-lab/hyperflare-blackwell-recipes.git' \
       '50f7e6aa9b6c5182331c9f6e1479623bb8222491' \
       'hf download aktor-lab/Hy4.1-Flash-EXL3-4.0bpw' \
@@ -495,7 +496,7 @@ test_case 'selected device and storage' ok '--gpus 0 --engram-storage disk'
 test_case 'simulated pro6000 serves kv-cache-limit memory' ok '--kv-cache-limit memory'
 test_case 'simulated pro6000 serves prefix-cache-disk' ok "--prefix-cache-disk $work/prefix_cache"
 test_case 'simulated pro6000 creates prefix_cache dir' test -d "$work/prefix_cache"
-test_case 'simulated pro6000 applies public bases + rtx patch + 3 engine patches' python3 -c '
+test_case 'simulated pro6000 applies public bases + rtx patch + 4 ordered engine patches' python3 -c '
 import pathlib, sys
 calls = pathlib.Path(sys.argv[1]).read_text().splitlines()
 joined = "\n".join(calls)
@@ -504,8 +505,18 @@ assert "checkout --detach 50f7e6aa9b6c5182331c9f6e1479623bb8222491" in joined, j
 assert "recipes-rtx.patch" in joined and "recipes-spark.patch" not in joined, joined
 assert "clone https://github.com/NVIDIA/hyperflare-inference.git" in joined, joined
 assert "checkout --detach bdf5b56842e610a28c72d32d6b3b3f5afd42b9be" in joined, joined
-for p in ("01-engine-hy-v4-parser.patch", "02-engine-budget.patch", "03-engine-lock.patch"):
-    assert p in joined, (p, joined)
+expected_engine = [
+    "01-engine-hy-v4-parser.patch",
+    "02-engine-budget.patch",
+    "03-engine-lock.patch",
+    "04-engine-hy-v4-streaming-fix.patch",
+]
+applied_engine = [
+    line.rsplit("/", 1)[-1]
+    for line in calls
+    if " apply --index " in line and "/hyperflare-inference " in line
+]
+assert applied_engine == expected_engine, (applied_engine, expected_engine)
 assert joined.count("write-tree") == 2, joined
 ' "$tmp/git_calls.log"
 test_case 'simulated invokes both hf downloads (quant + upstream engram)' python3 -c '
@@ -547,15 +558,26 @@ test_case 'simulated spark serves --mtp-draft-tokens 3' ok '--mtp-draft-tokens 3
 test_case 'simulated spark forbids --context' absent '--context'
 test_case 'simulated spark forbids --mtp-adaptive-verification' absent '--mtp-adaptive-verification'
 test_case 'simulated spark forbids -12G' absent '-12G'
-test_case 'simulated spark applies recipes-spark.patch + 3 engine patches' python3 -c '
+test_case 'simulated spark applies recipes-spark.patch + 4 ordered engine patches' python3 -c '
 import pathlib, sys
-joined = pathlib.Path(sys.argv[1]).read_text()
+calls = pathlib.Path(sys.argv[1]).read_text().splitlines()
+joined = "\n".join(calls)
 assert "recipes-spark.patch" in joined and "recipes-rtx.patch" not in joined, joined
-for p in ("01-engine-hy-v4-parser.patch", "02-engine-budget.patch", "03-engine-lock.patch"):
-    assert p in joined, (p, joined)
+expected_engine = [
+    "01-engine-hy-v4-parser.patch",
+    "02-engine-budget.patch",
+    "03-engine-lock.patch",
+    "04-engine-hy-v4-streaming-fix.patch",
+]
+applied_engine = [
+    line.rsplit("/", 1)[-1]
+    for line in calls
+    if " apply --index " in line and "/hyperflare-inference " in line
+]
+assert applied_engine == expected_engine, (applied_engine, expected_engine)
 ' "$tmp/git_calls.log"
 
-# Tampered patch MUST be rejected by SHA-256 verification before git apply.
+# Tampered or missing patch MUST be rejected by SHA-256 verification before git apply.
 cp -r "$tmp/repo" "$tmp/repo_tampered_recipe"
 printf '\n# tampered\n' >> "$tmp/repo_tampered_recipe/patches/recipes-rtx.patch"
 capture "$tmp/repo_tampered_recipe/install.sh" --dir "$tmp/work_tampered_recipe" --export-only
@@ -565,6 +587,16 @@ cp -r "$tmp/repo" "$tmp/repo_tampered_engine"
 printf '\n# tampered\n' >> "$tmp/repo_tampered_engine/patches/02-engine-budget.patch"
 capture "$tmp/repo_tampered_engine/install.sh" --dir "$tmp/work_tampered_engine" --export-only
 test_case 'tampered engine patch rejected' rejected 'Patch SHA-256 mismatch'
+
+cp -r "$tmp/repo" "$tmp/repo_tampered_patch04"
+printf '\n# tampered\n' >> "$tmp/repo_tampered_patch04/patches/04-engine-hy-v4-streaming-fix.patch"
+capture "$tmp/repo_tampered_patch04/install.sh" --dir "$tmp/work_tampered_patch04" --export-only
+test_case 'tampered patch 04 rejected' rejected 'Patch SHA-256 mismatch'
+
+cp -r "$tmp/repo" "$tmp/repo_missing_patch04"
+rm -f "$tmp/repo_missing_patch04/patches/04-engine-hy-v4-streaming-fix.patch"
+capture "$tmp/repo_missing_patch04/install.sh" --dir "$tmp/work_missing_patch04" --export-only
+test_case 'missing patch 04 rejected' rejected 'Missing bundled patch'
 
 # Mismatched git write-tree MUST be rejected on fresh clone.
 capture env TEST_RECIPES_WRITE_TREE=badtree "$tmp/repo/install.sh" --dir "$tmp/work_bad_rec_tree" --export-only
@@ -576,7 +608,7 @@ test_case 'mismatched runtime write-tree rejected' rejected 'Runtime write-tree 
 capture env TEST_RECIPES_TREE=wrongtree "$tmp/repo/install.sh" --dir "$work" --export-only
 test_case 'stale recipes tree rejected' rejected 'Expected recipes tree 4a951d01c2cf730e6fe43c57fbf313f2652281f6'
 capture env TEST_RUNTIME_TREE=wrongtree "$tmp/repo/install.sh" --dir "$work" --export-only
-test_case 'stale runtime tree rejected' rejected 'Expected runtime tree 2a7319eae2fc1818620746647c99707cf517172d'
+test_case 'stale runtime tree rejected' rejected 'Expected runtime tree ff1ed73cc92133e6a21d8dd3ad033983c9084388'
 
 # Legacy alias end-to-end run through install.sh.
 work_legacy="$tmp/work_legacy"
