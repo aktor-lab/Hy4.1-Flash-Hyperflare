@@ -1,0 +1,19 @@
+name: Public Repo Hygiene
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, synchronize, reopened]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  hygiene:
+    uses: aktor-lab/.github/.github/workflows/public-repo-hygiene.yml@main
