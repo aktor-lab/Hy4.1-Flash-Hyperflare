@@ -97,7 +97,7 @@ case ${0##*/} in
                 echo "4a951d01c2cf730e6fe43c57fbf313f2652281f6"
               fi
             else
-              echo "${TEST_RUNTIME_WRITE_TREE:-3c5a73273bcca45cd0a9b5d73c860e07804691c6}"
+              echo "${TEST_RUNTIME_WRITE_TREE:-7fdf85c26c7765ac75e8c183d96f58ced3a71fee}"
             fi ;;
           -c)
             # git -C <dir> -c user.name=... -c user.email=... commit ...
@@ -108,7 +108,7 @@ case ${0##*/} in
                 echo "4a951d01c2cf730e6fe43c57fbf313f2652281f6" > "$dir/.head_tree"
               fi
             else
-              echo "3c5a73273bcca45cd0a9b5d73c860e07804691c6" > "$dir/.head_tree"
+              echo "7fdf85c26c7765ac75e8c183d96f58ced3a71fee" > "$dir/.head_tree"
             fi ;;
           rev-parse)
             arg=$4
@@ -198,7 +198,7 @@ for gpu in pro6000 spark; do
       '03-engine-lock.patch' \
       '04-engine-hy-v4-streaming-fix.patch' \
       '05-engine-hy-v4-dupkey-fix.patch' \
-      '3c5a73273bcca45cd0a9b5d73c860e07804691c6' \
+      '7fdf85c26c7765ac75e8c183d96f58ced3a71fee' \
       'https://github.com/local-inference-lab/hyperflare-blackwell-recipes.git' \
       '50f7e6aa9b6c5182331c9f6e1479623bb8222491' \
       'hf download aktor-lab/Hy4.1-Flash-EXL3-4.0bpw' \
@@ -621,7 +621,7 @@ test_case 'mismatched runtime write-tree rejected' rejected 'Runtime write-tree 
 capture env TEST_RECIPES_TREE=wrongtree "$tmp/repo/install.sh" --dir "$work" --export-only
 test_case 'stale recipes tree rejected' rejected 'Expected recipes tree 4a951d01c2cf730e6fe43c57fbf313f2652281f6'
 capture env TEST_RUNTIME_TREE=wrongtree "$tmp/repo/install.sh" --dir "$work" --export-only
-test_case 'stale runtime tree rejected' rejected 'Expected runtime tree 3c5a73273bcca45cd0a9b5d73c860e07804691c6'
+test_case 'stale runtime tree rejected' rejected 'Expected runtime tree 7fdf85c26c7765ac75e8c183d96f58ced3a71fee'
 
 # Legacy alias end-to-end run through install.sh.
 work_legacy="$tmp/work_legacy"

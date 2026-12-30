@@ -165,7 +165,7 @@ See [BENCHMARKS.md](BENCHMARKS.md) for full tables, per-domain numbers, diagnost
 
 Both runtime and recipes reconstruct deterministically from public upstream commits plus the bundled verified v1.3.3 patches in [patches/](patches/install-pins.json):
 
-- [NVIDIA/hyperflare-inference](https://github.com/NVIDIA/hyperflare-inference) at `bdf5b56842e610a28c72d32d6b3b3f5afd42b9be` + `01-engine-hy-v4-parser.patch`, `02-engine-budget.patch`, `03-engine-lock.patch`, `04-engine-hy-v4-streaming-fix.patch`, `05-engine-hy-v4-dupkey-fix.patch` -> tree `3c5a73273bcca45cd0a9b5d73c860e07804691c6` (`8d91a136` base + budget/lock + HyV4 streaming and duplicate-key parser fixes).
+- [NVIDIA/hyperflare-inference](https://github.com/NVIDIA/hyperflare-inference) at `bdf5b56842e610a28c72d32d6b3b3f5afd42b9be` + `01-engine-hy-v4-parser.patch`, `02-engine-budget.patch`, `03-engine-lock.patch`, `04-engine-hy-v4-streaming-fix.patch`, `05-engine-hy-v4-dupkey-fix.patch` -> tree `7fdf85c26c7765ac75e8c183d96f58ced3a71fee` (`8d91a136` base + budget/lock + HyV4 streaming and duplicate-key parser fixes).
 - [local-inference-lab/hyperflare-blackwell-recipes](https://github.com/local-inference-lab/hyperflare-blackwell-recipes) at `50f7e6aa9b6c5182331c9f6e1479623bb8222491` + `recipes-rtx.patch` (`sm_120a` v1.3, tree `4a951d01c2cf730e6fe43c57fbf313f2652281f6`, commit `ea2b841d`) or `recipes-spark.patch` (`sm_121a` v1.3.1, tree `c8cbeb37ae5b84096e177984e6cd2eb8996c0073`, commit `23bb1a2d`).
 
 See [ENGINE_PIN.json](ENGINE_PIN.json) for all machine-readable digests and receipts.

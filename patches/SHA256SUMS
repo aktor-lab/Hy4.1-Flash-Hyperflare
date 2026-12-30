@@ -2,6 +2,6 @@
 e372f04524f97bd0e2a7a670e31d47fc572bf0add55a9bb7f7f13099b7d842aa  02-engine-budget.patch
 0d7af5f2033093f6ada6348e6c3370622d8fa3e76db337bcaab342ac64b0e594  03-engine-lock.patch
 c947cd2e21238c83a4455c02bedca3bc5781ce4efea7fcde0acee42a46c56ee8  04-engine-hy-v4-streaming-fix.patch
-26bbaa3f743e990f5299a78eca8fb796269f213e0a3fa946a376f48bb7531d24  05-engine-hy-v4-dupkey-fix.patch
+e0bb2413df702c6780ba859c84f92fdd7e564dfd3ec0ed811be564781b068965  05-engine-hy-v4-dupkey-fix.patch
 eb2060d78594c1b20ca95a00a5802614710f53b2f3db6bdfef3011e56299f90b  recipes-rtx.patch
 a503bba7428a1c942a868cef792c49a9ed94e907538ffc4b5fa21a838bdf8d60  recipes-spark.patch

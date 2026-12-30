@@ -19,10 +19,10 @@ import zlib
 ROOT = Path(__file__).resolve().parents[1]
 passed = failed = 0
 
-INSTALL_PINS_SHA256 = "7732077fb4156405951e3a9b30cf18a21a20df4aa02988444bc7f556d2716fc5"
+INSTALL_PINS_SHA256 = "b693cfad19255eb248849590caca22aecaa966256c1041674cd40fda1dd523e2"
 PUBLIC_ENGINE_REPO = "https://github.com/NVIDIA/hyperflare-inference.git"
 PUBLIC_ENGINE_BASE = "bdf5b56842e610a28c72d32d6b3b3f5afd42b9be"
-PUBLIC_ENGINE_TREE = "3c5a73273bcca45cd0a9b5d73c860e07804691c6"
+PUBLIC_ENGINE_TREE = "7fdf85c26c7765ac75e8c183d96f58ced3a71fee"
 PUBLIC_RECIPES_REPO = "https://github.com/local-inference-lab/hyperflare-blackwell-recipes.git"
 PUBLIC_RECIPES_BASE = "50f7e6aa9b6c5182331c9f6e1479623bb8222491"
 RTX_RECIPES_COMMIT = "ea2b841d3071dff94b12c6b4e96a430f7b6323b7"

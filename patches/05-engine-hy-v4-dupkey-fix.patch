@@ -1,8 +1,8 @@
 diff --git a/helios/src/output/argument_tags.rs b/helios/src/output/argument_tags.rs
-index 7e1b0059..02da8836 100644
+index 7e1b0059..fe7b27cf 100644
 --- a/helios/src/output/argument_tags.rs
 +++ b/helios/src/output/argument_tags.rs
-@@ -112,10 +112,13 @@ fn parse_argument_pairs<'a>(
+@@ -112,15 +112,11 @@ fn parse_argument_pairs<'a>(
          if degrade_malformed && key.chars().any(|c| c == '<' || c == '>') {
              return Ok(ParsedCallTail::Malformed);
          }
@@ -11,13 +11,16 @@ index 7e1b0059..02da8836 100644
              if degrade_malformed {
                  return Ok(ParsedCallTail::Malformed);
              }
+-            return Err(format!(
+-                "{} argument names must be nonempty and unique",
+-                delims.label
+-            )
+-            .into());
 +            return Err(format!("{} argument names must be nonempty", delims.label).into());
-+        }
-+        if strict && arguments.contains_key(key) {
-             return Err(format!(
-                 "{} argument names must be nonempty and unique",
-                 delims.label
-@@ -139,7 +142,7 @@ fn parse_argument_pairs<'a>(
+         }
+         let Some(value) = tail.trim_start().strip_prefix(delims.val_open) else {
+             if degrade_malformed {
+@@ -139,7 +135,7 @@ fn parse_argument_pairs<'a>(
          if let Some((parsed, remaining)) = container
              && let Some(next) = remaining.strip_prefix(delims.val_close)
          {
@@ -26,7 +29,7 @@ index 7e1b0059..02da8836 100644
              rest = next;
              continue;
          }
-@@ -147,9 +150,9 @@ fn parse_argument_pairs<'a>(
+@@ -147,9 +143,9 @@ fn parse_argument_pairs<'a>(
              return Ok(ParsedCallTail::IncompleteValue);
          };
          if let Some(raw_json) = strict_nonstring_raw(value, schema.filter(|_| strict)) {
@@ -38,7 +41,7 @@ index 7e1b0059..02da8836 100644
          }
          rest = tail;
      }
-@@ -548,7 +551,7 @@ mod tests {
+@@ -548,7 +544,7 @@ mod tests {
          for body in [
              "",
              "run<arg_key></arg_key><arg_value>x</arg_value>",
@@ -47,11 +50,11 @@ index 7e1b0059..02da8836 100644
              "run<arg_key>text</arg_key><arg_value>unfinished",
              "run<arg_key>x</arg_key>text",
          ] {
-@@ -557,6 +560,27 @@ mod tests {
+@@ -557,6 +553,39 @@ mod tests {
                  "{body}"
              );
          }
-+        // Non-strict GLM duplicate nonempty keys resolve last-wins with unique JSON keys.
++        // Both non-strict and strict GLM duplicate nonempty keys resolve last-wins with unique JSON keys.
 +        let parsed = ArgumentTags::parse(
 +            "run<arg_key>text</arg_key><arg_value>a</arg_value><arg_key>text</arg_key><arg_value>b</arg_value>",
 +            &config().tools,
@@ -59,23 +62,35 @@ index 7e1b0059..02da8836 100644
 +        .unwrap();
 +        assert_eq!(parsed, [("run".to_owned(), r#"{"text":"b"}"#.to_owned())]);
 +
-+        // Strict GLM still rejects duplicate keys fail-closed.
 +        let strict_tools = vec![json!({"type":"function", "function": {
 +            "name":"strict_run", "strict":true,
 +            "parameters":{"type":"object", "additionalProperties":false, "required":["text"],
-+                "properties":{"text":{"type":"string"}}}
++                "properties":{"text":{"type":"string"}, "count":{"type":"integer"}}}
 +        }})];
-+        assert!(
-+            ArgumentTags::parse(
-+                "strict_run<arg_key>text</arg_key><arg_value>a</arg_value><arg_key>text</arg_key><arg_value>b</arg_value>",
-+                &strict_tools,
-+            )
-+            .is_err()
++        let strict_parsed = ArgumentTags::parse(
++            "strict_run<arg_key>text</arg_key><arg_value>a</arg_value><arg_key>text</arg_key><arg_value>b</arg_value><arg_key>count</arg_key><arg_value>1</arg_value><arg_key>count</arg_key><arg_value>2</arg_value>",
++            &strict_tools,
++        )
++        .unwrap();
++        assert_eq!(
++            strict_parsed,
++            [("strict_run".to_owned(), r#"{"text":"b","count":2}"#.to_owned())]
 +        );
++        for bad_strict in [
++            "strict_run<arg_key></arg_key><arg_value>a</arg_value>",
++            "strict_run<arg_key>   </arg_key><arg_value>a</arg_value>",
++            "strict_run<arg_key>text</arg_key><arg_value>a</arg_value><arg_key></arg_key><arg_value>b</arg_value>",
++            "strict_run<arg_key>text</arg_key><arg_value>unfinished",
++        ] {
++            assert!(
++                ArgumentTags::parse(bad_strict, &strict_tools).is_err(),
++                "{bad_strict}"
++            );
++        }
      }
  
      #[test]
-@@ -846,7 +870,7 @@ mod tests {
+@@ -846,7 +875,7 @@ mod tests {
              "</think><tool_call>run<arg_key>text</arg_key><arg_value>ok</arg_value><arg_key>count",
              "</think><tool_call>run<arg_key>text</arg_key><arg_value>ok</arg_value><arg_key>count</arg_key><arg_value>2",
              "</think><tool_call>run<arg_key></arg_key><arg_value>a</arg_value>",
@@ -84,7 +99,7 @@ index 7e1b0059..02da8836 100644
              "</think><tool_call>run<arg_key>text</arg_key><arg_value>a</arg_value><tool_call>run<arg_key>text</arg_key><arg_value>b</arg_value>",
          ] {
              for split in incomplete.char_indices().map(|(at, _)| at) {
-@@ -1489,10 +1513,8 @@ mod tests {
+@@ -1489,10 +1518,8 @@ mod tests {
  
          // Synthetic reproductions of malformed non-strict argument key error patterns:
          // 1) unterminated argument key (missing </arg_key:opensource> mid-stream and at EOS)
@@ -97,7 +112,7 @@ index 7e1b0059..02da8836 100644
          let five_repros: &[(&str, &str, &str)] = &[
              (
                  "unterminated_key_midstream",
-@@ -1509,21 +1531,11 @@ mod tests {
+@@ -1509,21 +1536,11 @@ mod tests {
                  "Check guard.</think:opensource><tool_calls:opensource><tool_call:opensource>edit<arg_key:opensource>path",
                  "Check guard.",
              ),
@@ -119,7 +134,7 @@ index 7e1b0059..02da8836 100644
              (
                  "whitespace_key_no_reasoning",
                  "</think:opensource><tool_calls:opensource><tool_call:opensource>edit<arg_key:opensource>   </arg_key:opensource><arg_value:opensource>executor.py</arg_value:opensource></tool_call:opensource></tool_calls:opensource>",
-@@ -1579,13 +1591,13 @@ mod tests {
+@@ -1579,13 +1596,13 @@ mod tests {
              }
          }
  
@@ -135,7 +150,21 @@ index 7e1b0059..02da8836 100644
              "<tool_call:opensource>read<arg_key:opensource>path</arg_key:opensource><arg_value:opensource>third.py</arg_value:opensource></tool_call:opensource>",
              "</tool_calls:opensource>"
          );
-@@ -1844,4 +1856,211 @@ mod tests {
+@@ -1653,11 +1670,11 @@ mod tests {
+             assert!(msg["content"].as_str().unwrap().contains("broken"));
+         }
+ 
+-        // Strict tool with malformed key must still return Err and never degrade silently.
++        // Strict tool with malformed/empty/whitespace key must still return Err and never degrade silently.
+         for bad_strict in [
+             "<tool_calls:opensource><tool_call:opensource>strict_edit<arg_key:opensource>path</tool_call:opensource></tool_calls:opensource>",
+             "<tool_calls:opensource><tool_call:opensource>strict_edit<arg_key:opensource></arg_key:opensource><arg_value:opensource>a</arg_value:opensource></tool_call:opensource></tool_calls:opensource>",
+-            "<tool_calls:opensource><tool_call:opensource>strict_edit<arg_key:opensource>path</arg_key:opensource><arg_value:opensource>a</arg_value:opensource><arg_key:opensource>path</arg_key:opensource><arg_value:opensource>b</arg_value:opensource></tool_call:opensource></tool_calls:opensource>",
++            "<tool_calls:opensource><tool_call:opensource>strict_edit<arg_key:opensource>   </arg_key:opensource><arg_value:opensource>a</arg_value:opensource></tool_call:opensource></tool_calls:opensource>",
+         ] {
+             let mut parser = HyV4ArgumentTagOutput::new(OutputConfig {
+                 start: crate::output::tagged::OutputStart::Content,
+@@ -1844,4 +1861,334 @@ mod tests {
              assert_eq!(msg["content"], loose_wire);
          }
      }
@@ -344,6 +373,129 @@ index 7e1b0059..02da8836 100644
 +                r#"{"text":"second"}"#,
 +                "glm split {split}"
 +            );
++        }
++
++        // Strict GLM and strict HyV4 valid repeated nonempty keys also resolve last-wins
++        // across every streamed boundary, while keeping empty/malformed/unclosed strict checks intact.
++        let strict_tools = vec![json!({"type":"function", "function": {
++            "name":"strict_run", "strict":true,
++            "parameters":{
++                "type":"object",
++                "additionalProperties":false,
++                "required":["text", "count", "options"],
++                "properties":{
++                    "text":{"type":"string"},
++                    "count":{"type":"integer"},
++                    "options":{"type":"object"}
++                }
++            }
++        }})];
++        let strict_glm_wire = concat!(
++            "</think><tool_call>strict_run",
++            "<arg_key>text</arg_key><arg_value>first</arg_value>",
++            "<arg_key>count</arg_key><arg_value>1</arg_value>",
++            "<arg_key>options</arg_key><arg_value>{\"a\":1}</arg_value>",
++            "<arg_key>text</arg_key><arg_value>second</arg_value>",
++            "<arg_key>count</arg_key><arg_value>2</arg_value>",
++            "<arg_key>options</arg_key><arg_value>{\"b\":2}</arg_value>",
++            "</tool_call>"
++        );
++        for split in strict_glm_wire
++            .char_indices()
++            .map(|(at, _)| at)
++            .chain([strict_glm_wire.len()])
++        {
++            let mut parser = ArgumentTagOutput::new(OutputConfig {
++                tools: strict_tools.clone(),
++                ..config()
++            });
++            let mut output = Accumulator::new("strict-glm-dup".into());
++            output
++                .apply(parser.push(Input::Text(&strict_glm_wire[..split])).unwrap())
++                .unwrap();
++            output
++                .apply(parser.push(Input::Text(&strict_glm_wire[split..])).unwrap())
++                .unwrap();
++            output.apply(parser.finish(Termination::Eos).unwrap()).unwrap();
++            output.finish().unwrap();
++            let raw = output.message()["tool_calls"][0]["function"]["arguments"]
++                .as_str()
++                .unwrap()
++                .to_owned();
++            assert_eq!(raw.matches("\"text\"").count(), 1, "strict glm split {split}: {raw}");
++            assert_eq!(raw.matches("\"count\"").count(), 1, "strict glm split {split}: {raw}");
++            assert_eq!(
++                serde_json::from_str::<Value>(&raw).unwrap(),
++                json!({"text":"second", "count":2, "options":{"b":2}}),
++                "strict glm split {split}"
++            );
++        }
++
++        let strict_hy4_wire = concat!(
++            "Check.</think:opensource><tool_calls:opensource><tool_call:opensource>strict_run",
++            "<arg_key:opensource>text</arg_key:opensource><arg_value:opensource>first</arg_value:opensource>",
++            "<arg_key:opensource>count</arg_key:opensource><arg_value:opensource>1</arg_value:opensource>",
++            "<arg_key:opensource>options</arg_key:opensource><arg_value:opensource>{\"a\":1}</arg_value:opensource>",
++            "<arg_key:opensource>text</arg_key:opensource><arg_value:opensource>second</arg_value:opensource>",
++            "<arg_key:opensource>count</arg_key:opensource><arg_value:opensource>2</arg_value:opensource>",
++            "<arg_key:opensource>options</arg_key:opensource><arg_value:opensource>{\"b\":2}</arg_value:opensource>",
++            "</tool_call:opensource></tool_calls:opensource>"
++        );
++        for split in strict_hy4_wire
++            .char_indices()
++            .map(|(at, _)| at)
++            .chain([strict_hy4_wire.len()])
++        {
++            let mut parser = crate::output::OutputPipeline::new(crate::output::OutputConfig {
++                syntax: syntax.clone(),
++                control_tokens: vec![],
++                content: OutputConfig {
++                    structured: false,
++                    start: crate::output::tagged::OutputStart::Reasoning,
++                    tools: strict_tools.clone(),
++                },
++            });
++            let mut output = Accumulator::new("strict-hy4-dup".into());
++            output
++                .apply(parser.push(Input::Text(&strict_hy4_wire[..split])).unwrap())
++                .unwrap();
++            output
++                .apply(parser.push(Input::Text(&strict_hy4_wire[split..])).unwrap())
++                .unwrap();
++            output.apply(parser.finish(Termination::Eos).unwrap()).unwrap();
++            output.finish().unwrap();
++            let msg = output.message();
++            assert!(
++                msg.get("content").and_then(Value::as_str).unwrap_or("").is_empty(),
++                "strict hy4 split {split} leaked content: {msg}"
++            );
++            let raw = msg["tool_calls"][0]["function"]["arguments"]
++                .as_str()
++                .unwrap()
++                .to_owned();
++            assert_eq!(raw.matches("\"text\"").count(), 1, "strict hy4 split {split}: {raw}");
++            assert_eq!(raw.matches("\"count\"").count(), 1, "strict hy4 split {split}: {raw}");
++            assert_eq!(
++                serde_json::from_str::<Value>(&raw).unwrap(),
++                json!({"text":"second", "count":2, "options":{"b":2}}),
++                "strict hy4 split {split}"
++            );
++        }
++
++        // Strict duplicate key followed by unclosed call or empty key still errors fail-closed.
++        for bad_strict_dup in [
++            "<tool_calls:opensource><tool_call:opensource>strict_run<arg_key:opensource>text</arg_key:opensource><arg_value:opensource>a</arg_value:opensource><arg_key:opensource>text</arg_key:opensource><arg_value:opensource>b</arg_value:opensource>",
++            "<tool_calls:opensource><tool_call:opensource>strict_run<arg_key:opensource>text</arg_key:opensource><arg_value:opensource>a</arg_value:opensource><arg_key:opensource>text</arg_key:opensource><arg_value:opensource>b</arg_value:opensource><arg_key:opensource></arg_key:opensource><arg_value:opensource>c</arg_value:opensource></tool_call:opensource></tool_calls:opensource>",
++        ] {
++            let mut parser = HyV4ArgumentTagOutput::new(OutputConfig {
++                start: crate::output::tagged::OutputStart::Content,
++                tools: strict_tools.clone(),
++                ..config()
++            });
++            let res = parser
++                .push(Input::Text(bad_strict_dup))
++                .and_then(|_| parser.finish(Termination::Eos));
++            assert!(res.is_err(), "strict invalid dup must error: {bad_strict_dup}");
 +        }
 +    }
  }
