@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Hy4.1-Flash Hyperflare v1.3.2 kit by Lasse (@lasse_ai) and Niklas Lenz (@niklaslenz_ai).
+# Hy4.1-Flash Hyperflare v1.3.3 kit by Lasse (@lasse_ai) and Niklas Lenz (@niklaslenz_ai).
 set -euo pipefail
 
 usage() {
@@ -179,7 +179,7 @@ else
   fi
 fi
 
-printf 'Hy4.1-Flash v1.3.2 | %s | device %s | drafter %s | context %s | kv-cache-limit %s\n' \
+printf 'Hy4.1-Flash v1.3.3 | %s | device %s | drafter %s | context %s | kv-cache-limit %s\n' \
   "$gpu" "$device" "$drafter" "$context" "$kv_cache_limit"
 printf 'Prefix cache disk: %s | Memory limit: %s%s%s\n' \
   "$prefix_cache_disk" "${memory:-auto (no cap)}" \
@@ -219,8 +219,8 @@ rec = install_pins["recipes"]
 arch_rec = rec[arch_key]
 sha = install_pins["sha256"]
 eng_patches = eng["patches"]
-if len(eng_patches) != 4:
-    raise SystemExit("Expected 4 engine patches in patches/install-pins.json")
+if len(eng_patches) != 5:
+    raise SystemExit("Expected 5 engine patches in patches/install-pins.json")
 en = engine_pin["model"]["engram"]
 shards = sorted(s["filename"] for s in en["upstream_shards"])
 if len(shards) != 4:
@@ -232,17 +232,18 @@ print(
     eng_patches[1], sha[eng_patches[1]],
     eng_patches[2], sha[eng_patches[2]],
     eng_patches[3], sha[eng_patches[3]],
+    eng_patches[4], sha[eng_patches[4]],
     engine_pin["quant"]["repo"], en["upstream_repo"], en["upstream_revision"],
     *shards,
 )
 ' "$root/patches/install-pins.json" "$root/ENGINE_PIN.json" "$arch_key")
 read -r recipes_repo recipes_base recipes_patch recipes_patch_sha recipes_tree \
   runtime_repo runtime_base runtime_tree \
-  eng_patch_0 eng_patch_0_sha eng_patch_1 eng_patch_1_sha eng_patch_2 eng_patch_2_sha eng_patch_3 eng_patch_3_sha \
+  eng_patch_0 eng_patch_0_sha eng_patch_1 eng_patch_1_sha eng_patch_2 eng_patch_2_sha eng_patch_3 eng_patch_3_sha eng_patch_4 eng_patch_4_sha \
   model_repo engram_repo engram_revision \
   engram_s0 engram_s1 engram_s2 engram_s3 < <(printf '%s\n' "$pins")
-engine_patches=("$eng_patch_0" "$eng_patch_1" "$eng_patch_2" "$eng_patch_3")
-engine_patch_shas=("$eng_patch_0_sha" "$eng_patch_1_sha" "$eng_patch_2_sha" "$eng_patch_3_sha")
+engine_patches=("$eng_patch_0" "$eng_patch_1" "$eng_patch_2" "$eng_patch_3" "$eng_patch_4")
+engine_patch_shas=("$eng_patch_0_sha" "$eng_patch_1_sha" "$eng_patch_2_sha" "$eng_patch_3_sha" "$eng_patch_4_sha")
 engram_shards=("$engram_s0" "$engram_s1" "$engram_s2" "$engram_s3")
 recipes=$work/hyperflare-recipes
 runtime=$work/hyperflare-inference
@@ -295,21 +296,21 @@ fi
 if [[ -n $memory ]]; then serve+=(--memory-limit "$memory"); fi
 
 printf 'Public recipes base %s + %s (tree %s).\n' "$recipes_base" "$recipes_patch" "$recipes_tree"
-printf 'Public runtime base %s + 4 patches (tree %s).\n' "$runtime_base" "$runtime_tree"
+printf 'Public runtime base %s + 5 patches (tree %s).\n' "$runtime_base" "$runtime_tree"
 printf 'SigLIP2 enabled | HY_V4_ARGUMENT_TAGS wire-11 | SSD-Engram on NVMe\n'
 if ((dry)); then
   show "${clone_recipes[@]}"
   show git -C "$recipes" checkout --detach "$recipes_base"
   show git -C "$recipes" apply --index "$root/patches/$recipes_patch"
   show git -C "$recipes" write-tree
-  show git -C "$recipes" -c user.name='Hy4.1-Flash Installer' -c user.email='hy41-installer@localhost' commit --no-gpg-sign -m 'Apply verified Hy4.1-Flash v1.3.2 patches'
+  show git -C "$recipes" -c user.name='Hy4.1-Flash Installer' -c user.email='hy41-installer@localhost' commit --no-gpg-sign -m 'Apply verified Hy4.1-Flash v1.3.3 patches'
   show "${clone_runtime[@]}"
   show git -C "$runtime" checkout --detach "$runtime_base"
   for patch in "${engine_patches[@]}"; do
     show git -C "$runtime" apply --index "$root/patches/$patch"
   done
   show git -C "$runtime" write-tree
-  show git -C "$runtime" -c user.name='Hy4.1-Flash Installer' -c user.email='hy41-installer@localhost' commit --no-gpg-sign -m 'Apply verified Hy4.1-Flash v1.3.2 patches'
+  show git -C "$runtime" -c user.name='Hy4.1-Flash Installer' -c user.email='hy41-installer@localhost' commit --no-gpg-sign -m 'Apply verified Hy4.1-Flash v1.3.3 patches'
   show "${sync_env[@]}"
   show "${install_recipes[@]}"
   show "${build[@]}"
@@ -345,10 +346,10 @@ if [[ ! -e $recipes ]]; then
   [[ $got_recipes_tree == "$recipes_tree" ]] ||
     fail "Recipes write-tree mismatch: expected $recipes_tree, got $got_recipes_tree"
   git -C "$recipes" -c user.name='Hy4.1-Flash Installer' -c user.email='hy41-installer@localhost' \
-    commit --no-gpg-sign -m 'Apply verified Hy4.1-Flash v1.3.2 patches'
+    commit --no-gpg-sign -m 'Apply verified Hy4.1-Flash v1.3.3 patches'
 fi
 if [[ ! -e $runtime ]]; then
-  for i in 0 1 2 3; do
+  for i in 0 1 2 3 4; do
     verify_patch_sha256 "$root/patches/${engine_patches[$i]}" "${engine_patch_shas[$i]}"
   done
   "${clone_runtime[@]}"
@@ -360,7 +361,7 @@ if [[ ! -e $runtime ]]; then
   [[ $got_runtime_tree == "$runtime_tree" ]] ||
     fail "Runtime write-tree mismatch: expected $runtime_tree, got $got_runtime_tree"
   git -C "$runtime" -c user.name='Hy4.1-Flash Installer' -c user.email='hy41-installer@localhost' \
-    commit --no-gpg-sign -m 'Apply verified Hy4.1-Flash v1.3.2 patches'
+    commit --no-gpg-sign -m 'Apply verified Hy4.1-Flash v1.3.3 patches'
 fi
 actual_recipes_tree=$(git -C "$recipes" rev-parse 'HEAD^{tree}')
 [[ $actual_recipes_tree == "$recipes_tree" ]] ||

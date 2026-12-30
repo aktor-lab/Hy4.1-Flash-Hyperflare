@@ -1,7 +1,7 @@
 {
   "schema": "hy41-flash-hyperflare-pin/1",
-  "release_version": "v1.3.2",
-  "release_status": "v1.3.2",
+  "release_version": "v1.3.3",
+  "release_status": "v1.3.3",
   "target_repo": "https://github.com/aktor-lab/Hy4.1-Flash-Hyperflare",
   "model_title": "Hy4.1-Flash",
   "authors": [
@@ -104,7 +104,7 @@
     "repo": "https://github.com/local-inference-lab/hyperflare-blackwell-recipes.git",
     "base_commit": "50f7e6aa9b6c5182331c9f6e1479623bb8222491",
     "patches_manifest": "patches/install-pins.json",
-    "install_pins_sha256": "855a0ec5c09f30564f2d037339fac37530c0b55adb721a9ed3e4da64a1250a12",
+    "install_pins_sha256": "7732077fb4156405951e3a9b30cf18a21a20df4aa02988444bc7f556d2716fc5",
     "sm120a": {
       "patch": "recipes-rtx.patch",
       "patch_sha256": "eb2060d78594c1b20ca95a00a5802614710f53b2f3db6bdfef3011e56299f90b",
@@ -138,11 +138,15 @@
       {
         "file": "04-engine-hy-v4-streaming-fix.patch",
         "sha256": "c947cd2e21238c83a4455c02bedca3bc5781ce4efea7fcde0acee42a46c56ee8"
+      },
+      {
+        "file": "05-engine-hy-v4-dupkey-fix.patch",
+        "sha256": "26bbaa3f743e990f5299a78eca8fb796269f213e0a3fa946a376f48bb7531d24"
       }
     ],
     "reconstructed_from_commit": "8d91a136f35252190192999372e5174f2381391b",
     "structured_budget_patch_sha256": "e372f04524f97bd0e2a7a670e31d47fc572bf0add55a9bb7f7f13099b7d842aa",
-    "tree": "ff1ed73cc92133e6a21d8dd3ad033983c9084388",
+    "tree": "3c5a73273bcca45cd0a9b5d73c860e07804691c6",
     "cli": "flare",
     "tool_parser": "HY_V4_ARGUMENT_TAGS",
     "wire_id": 11,

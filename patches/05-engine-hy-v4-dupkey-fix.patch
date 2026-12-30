@@ -1,0 +1,480 @@
+diff --git a/helios/src/output/argument_tags.rs b/helios/src/output/argument_tags.rs
+index 7e1b0059..02da8836 100644
+--- a/helios/src/output/argument_tags.rs
++++ b/helios/src/output/argument_tags.rs
+@@ -112,10 +112,13 @@ fn parse_argument_pairs<'a>(
+         if degrade_malformed && key.chars().any(|c| c == '<' || c == '>') {
+             return Ok(ParsedCallTail::Malformed);
+         }
+-        if key.trim().is_empty() || arguments.contains_key(key) {
++        if key.trim().is_empty() {
+             if degrade_malformed {
+                 return Ok(ParsedCallTail::Malformed);
+             }
++            return Err(format!("{} argument names must be nonempty", delims.label).into());
++        }
++        if strict && arguments.contains_key(key) {
+             return Err(format!(
+                 "{} argument names must be nonempty and unique",
+                 delims.label
+@@ -139,7 +142,7 @@ fn parse_argument_pairs<'a>(
+         if let Some((parsed, remaining)) = container
+             && let Some(next) = remaining.strip_prefix(delims.val_close)
+         {
+-            arguments.insert(key.to_owned(), parsed);
++            arguments.upsert(key.to_owned(), parsed);
+             rest = next;
+             continue;
+         }
+@@ -147,9 +150,9 @@ fn parse_argument_pairs<'a>(
+             return Ok(ParsedCallTail::IncompleteValue);
+         };
+         if let Some(raw_json) = strict_nonstring_raw(value, schema.filter(|_| strict)) {
+-            arguments.insert(key.to_owned(), raw_json);
++            arguments.upsert(key.to_owned(), raw_json);
+         } else {
+-            arguments.insert_value(key.to_owned(), &parameter_value(value, schema)?)?;
++            arguments.upsert_value(key.to_owned(), &parameter_value(value, schema)?)?;
+         }
+         rest = tail;
+     }
+@@ -548,7 +551,7 @@ mod tests {
+         for body in [
+             "",
+             "run<arg_key></arg_key><arg_value>x</arg_value>",
+-            "run<arg_key>text</arg_key><arg_value>a</arg_value><arg_key>text</arg_key><arg_value>b</arg_value>",
++            "run<arg_key>   </arg_key><arg_value>x</arg_value>",
+             "run<arg_key>text</arg_key><arg_value>unfinished",
+             "run<arg_key>x</arg_key>text",
+         ] {
+@@ -557,6 +560,27 @@ mod tests {
+                 "{body}"
+             );
+         }
++        // Non-strict GLM duplicate nonempty keys resolve last-wins with unique JSON keys.
++        let parsed = ArgumentTags::parse(
++            "run<arg_key>text</arg_key><arg_value>a</arg_value><arg_key>text</arg_key><arg_value>b</arg_value>",
++            &config().tools,
++        )
++        .unwrap();
++        assert_eq!(parsed, [("run".to_owned(), r#"{"text":"b"}"#.to_owned())]);
++
++        // Strict GLM still rejects duplicate keys fail-closed.
++        let strict_tools = vec![json!({"type":"function", "function": {
++            "name":"strict_run", "strict":true,
++            "parameters":{"type":"object", "additionalProperties":false, "required":["text"],
++                "properties":{"text":{"type":"string"}}}
++        }})];
++        assert!(
++            ArgumentTags::parse(
++                "strict_run<arg_key>text</arg_key><arg_value>a</arg_value><arg_key>text</arg_key><arg_value>b</arg_value>",
++                &strict_tools,
++            )
++            .is_err()
++        );
+     }
+ 
+     #[test]
+@@ -846,7 +870,7 @@ mod tests {
+             "</think><tool_call>run<arg_key>text</arg_key><arg_value>ok</arg_value><arg_key>count",
+             "</think><tool_call>run<arg_key>text</arg_key><arg_value>ok</arg_value><arg_key>count</arg_key><arg_value>2",
+             "</think><tool_call>run<arg_key></arg_key><arg_value>a</arg_value>",
+-            "</think><tool_call>run<arg_key>text</arg_key><arg_value>a</arg_value><arg_key>text</arg_key><arg_value>b</arg_value>",
++            "</think><tool_call>run<arg_key>   </arg_key><arg_value>a</arg_value>",
+             "</think><tool_call>run<arg_key>text</arg_key><arg_value>a</arg_value><tool_call>run<arg_key>text</arg_key><arg_value>b</arg_value>",
+         ] {
+             for split in incomplete.char_indices().map(|(at, _)| at) {
+@@ -1489,10 +1513,8 @@ mod tests {
+ 
+         // Synthetic reproductions of malformed non-strict argument key error patterns:
+         // 1) unterminated argument key (missing </arg_key:opensource> mid-stream and at EOS)
+-        // 2) duplicate argument key after reasoning
+-        // 3) empty argument key during read call
+-        // 4) duplicate argument key during edit after reasoning
+-        // 5) whitespace-only argument key with zero preceding reasoning
++        // 2) empty argument key during read call
++        // 3) whitespace-only argument key with zero preceding reasoning
+         let five_repros: &[(&str, &str, &str)] = &[
+             (
+                 "unterminated_key_midstream",
+@@ -1509,21 +1531,11 @@ mod tests {
+                 "Check guard.</think:opensource><tool_calls:opensource><tool_call:opensource>edit<arg_key:opensource>path",
+                 "Check guard.",
+             ),
+-            (
+-                "duplicate_key_read",
+-                "Read cli.py and card.py.</think:opensource><tool_calls:opensource><tool_call:opensource>read<arg_key:opensource>path</arg_key:opensource><arg_value:opensource>cli.py</arg_value:opensource><arg_key:opensource>path</arg_key:opensource><arg_value:opensource>card.py</arg_value:opensource></tool_call:opensource></tool_calls:opensource>",
+-                "Read cli.py and card.py.",
+-            ),
+             (
+                 "empty_key_read",
+                 "Read full file with ranges.</think:opensource><tool_calls:opensource><tool_call:opensource>read<arg_key:opensource></arg_key:opensource><arg_value:opensource>model.py</arg_value:opensource></tool_call:opensource></tool_calls:opensource>",
+                 "Read full file with ranges.",
+             ),
+-            (
+-                "duplicate_key_edit",
+-                "Update parser helper.</think:opensource><tool_calls:opensource><tool_call:opensource>edit<arg_key:opensource>path</arg_key:opensource><arg_value:opensource>a.py</arg_value:opensource><arg_key:opensource>path</arg_key:opensource><arg_value:opensource>b.py</arg_value:opensource></tool_call:opensource></tool_calls:opensource>",
+-                "Update parser helper.",
+-            ),
+             (
+                 "whitespace_key_no_reasoning",
+                 "</think:opensource><tool_calls:opensource><tool_call:opensource>edit<arg_key:opensource>   </arg_key:opensource><arg_value:opensource>executor.py</arg_value:opensource></tool_call:opensource></tool_calls:opensource>",
+@@ -1579,13 +1591,13 @@ mod tests {
+             }
+         }
+ 
+-        // Mixed valid + corrupt + valid inside one <tool_calls:opensource> block preserves
++        // Mixed valid + corrupt (empty key) + valid inside one <tool_calls:opensource> block preserves
+         // both valid calls with contiguous indices across every UTF-8 split.
+         let mixed = concat!(
+             "plan</think:opensource>",
+             "<tool_calls:opensource>",
+             "<tool_call:opensource>read<arg_key:opensource>path</arg_key:opensource><arg_value:opensource>first.py</arg_value:opensource></tool_call:opensource>",
+-            "<tool_call:opensource>read<arg_key:opensource>path</arg_key:opensource><arg_value:opensource>dup1.py</arg_value:opensource><arg_key:opensource>path</arg_key:opensource><arg_value:opensource>dup2.py</arg_value:opensource></tool_call:opensource>",
++            "<tool_call:opensource>read<arg_key:opensource></arg_key:opensource><arg_value:opensource>bad.py</arg_value:opensource></tool_call:opensource>",
+             "<tool_call:opensource>read<arg_key:opensource>path</arg_key:opensource><arg_value:opensource>third.py</arg_value:opensource></tool_call:opensource>",
+             "</tool_calls:opensource>"
+         );
+@@ -1844,4 +1856,211 @@ mod tests {
+             assert_eq!(msg["content"], loose_wire);
+         }
+     }
++
++    #[test]
++    fn hy_v4_duplicate_nonempty_keys_last_wins_exact_omp_payloads_and_streaming() {
++        let syntax = hy_v4_syntax(vec!["<tool_calls:opensource>".into()]);
++        let tools = vec![
++            json!({"type":"function", "function": {
++                "name":"read",
++                "parameters":{"type":"object", "properties":{
++                    "path":{"type":"string"},
++                    "sel":{"type":"string"}
++                }}
++            }}),
++            json!({"type":"function", "function": {
++                "name":"run",
++                "parameters":{"type":"object", "properties":{
++                    "text":{"type":"string"},
++                    "count":{"type":"integer"},
++                    "enabled":{"type":"boolean"},
++                    "items":{"type":"array"},
++                    "options":{"type":"object"}
++                }}
++            }}),
++        ];
++
++        // Exact read payloads captured from MC571 Fair v2.1 omp t02, t05, t08 (both
++        // exact unclosed-outer wire and closed </tool_calls:opensource> form).
++        let omp_cases: &[(&str, &str, &str)] = &[
++            (
++                "omp_t02_unclosed_outer",
++                "<tool_calls:opensource><tool_call:opensource>read<arg_key:opensource>path</arg_key:opensource><arg_value:opensource>tests/test_v062_overnight_fixes.py</arg_value:opensource><arg_key:opensource>path</arg_key:opensource><arg_value:opensource>tests/test_v062_overnight_fixes.py:1-200</arg_value:opensource></tool_call:opensource>",
++                r#"{"path":"tests/test_v062_overnight_fixes.py:1-200"}"#,
++            ),
++            (
++                "omp_t02_closed_outer",
++                "Check tests.</think:opensource><tool_calls:opensource><tool_call:opensource>read<arg_key:opensource>path</arg_key:opensource><arg_value:opensource>tests/test_v062_overnight_fixes.py</arg_value:opensource><arg_key:opensource>path</arg_key:opensource><arg_value:opensource>tests/test_v062_overnight_fixes.py:1-200</arg_value:opensource></tool_call:opensource></tool_calls:opensource>",
++                r#"{"path":"tests/test_v062_overnight_fixes.py:1-200"}"#,
++            ),
++            (
++                "omp_t05_unclosed_outer",
++                "<tool_calls:opensource><tool_call:opensource>read<arg_key:opensource>path</arg_key:opensource><arg_value:opensource>src/aktor_verify/cli.py</arg_value:opensource><arg_key:opensource>path</arg_key:opensource><arg_value:opensource>:raw</arg_value:opensource></tool_call:opensource>",
++                r#"{"path":":raw"}"#,
++            ),
++            (
++                "omp_t05_closed_outer",
++                "Read raw cli.</think:opensource><tool_calls:opensource><tool_call:opensource>read<arg_key:opensource>path</arg_key:opensource><arg_value:opensource>src/aktor_verify/cli.py</arg_value:opensource><arg_key:opensource>path</arg_key:opensource><arg_value:opensource>:raw</arg_value:opensource></tool_call:opensource></tool_calls:opensource>",
++                r#"{"path":":raw"}"#,
++            ),
++            (
++                "omp_t08_unclosed_outer",
++                "<tool_calls:opensource><tool_call:opensource>read<arg_key:opensource>path</arg_key:opensource><arg_value:opensource>skills/x-marketing/scripts/ab_formats.py</arg_value:opensource><arg_key:opensource>path</arg_key:opensource><arg_value:opensource>skills/x-marketing/scripts/ab_formats.py:1-120:raw</arg_value:opensource></tool_call:opensource>",
++                r#"{"path":"skills/x-marketing/scripts/ab_formats.py:1-120:raw"}"#,
++            ),
++            (
++                "omp_t08_closed_outer",
++                "Let's read the full file with raw ranges.</think:opensource><tool_calls:opensource><tool_call:opensource>read<arg_key:opensource>path</arg_key:opensource><arg_value:opensource>skills/x-marketing/scripts/ab_formats.py</arg_value:opensource><arg_key:opensource>path</arg_key:opensource><arg_value:opensource>skills/x-marketing/scripts/ab_formats.py:1-120:raw</arg_value:opensource></tool_call:opensource></tool_calls:opensource>",
++                r#"{"path":"skills/x-marketing/scripts/ab_formats.py:1-120:raw"}"#,
++            ),
++        ];
++
++        for &(label, wire, expected_json) in omp_cases {
++            let start = if wire.starts_with("<tool_calls:opensource>") {
++                crate::output::tagged::OutputStart::Content
++            } else {
++                crate::output::tagged::OutputStart::Reasoning
++            };
++            // Every 2-way UTF-8 split boundary.
++            for split in wire.char_indices().map(|(at, _)| at).chain([wire.len()]) {
++                let mut parser = crate::output::OutputPipeline::new(crate::output::OutputConfig {
++                    syntax: syntax.clone(),
++                    control_tokens: vec![],
++                    content: OutputConfig {
++                        structured: false,
++                        start,
++                        tools: tools.clone(),
++                    },
++                });
++                let mut output = Accumulator::new(label.into());
++                output.apply(parser.push(Input::Text(&wire[..split])).unwrap()).unwrap();
++                output.apply(parser.push(Input::Text(&wire[split..])).unwrap()).unwrap();
++                output.apply(parser.finish(Termination::Eos).unwrap()).unwrap();
++                output.finish().unwrap();
++                let msg = output.message();
++                assert!(
++                    msg.get("content").and_then(Value::as_str).unwrap_or("").is_empty(),
++                    "{label} split {split} leaked content: {msg}"
++                );
++                let calls = msg["tool_calls"].as_array().expect(&format!("{label} split {split} missing tool_calls"));
++                assert_eq!(calls.len(), 1, "{label} split {split}");
++                assert_eq!(calls[0]["function"]["name"], "read", "{label} split {split}");
++                assert_eq!(
++                    calls[0]["function"]["arguments"], expected_json,
++                    "{label} split {split}"
++                );
++            }
++            // Single-char streaming.
++            let mut parser = crate::output::OutputPipeline::new(crate::output::OutputConfig {
++                syntax: syntax.clone(),
++                control_tokens: vec![],
++                content: OutputConfig {
++                    structured: false,
++                    start,
++                    tools: tools.clone(),
++                },
++            });
++            let mut output = Accumulator::new(format!("{label}-char"));
++            let mut buf = [0u8; 4];
++            for ch in wire.chars() {
++                let s = ch.encode_utf8(&mut buf);
++                output.apply(parser.push(Input::Text(s)).unwrap()).unwrap();
++            }
++            output.apply(parser.finish(Termination::Eos).unwrap()).unwrap();
++            output.finish().unwrap();
++            let msg = output.message();
++            assert!(msg.get("content").and_then(Value::as_str).unwrap_or("").is_empty());
++            let calls = msg["tool_calls"].as_array().unwrap();
++            assert_eq!(calls.len(), 1);
++            assert_eq!(calls[0]["function"]["arguments"], expected_json);
++        }
++
++        // Typed duplicate keys, 3x overwrite, escaped-looking alias distinct from literal key,
++        // and empty-string overwrite.
++        let complex = concat!(
++            "<tool_calls:opensource><tool_call:opensource>run",
++            "<arg_key:opensource>count</arg_key:opensource><arg_value:opensource>1</arg_value:opensource>",
++            "<arg_key:opensource>text</arg_key:opensource><arg_value:opensource>first</arg_value:opensource>",
++            "<arg_key:opensource>count</arg_key:opensource><arg_value:opensource>2</arg_value:opensource>",
++            "<arg_key:opensource>count</arg_key:opensource><arg_value:opensource>3</arg_value:opensource>",
++            "<arg_key:opensource>enabled</arg_key:opensource><arg_value:opensource>false</arg_value:opensource>",
++            "<arg_key:opensource>enabled</arg_key:opensource><arg_value:opensource>true</arg_value:opensource>",
++            "<arg_key:opensource>items</arg_key:opensource><arg_value:opensource>[1]</arg_value:opensource>",
++            "<arg_key:opensource>items</arg_key:opensource><arg_value:opensource>[2,3]</arg_value:opensource>",
++            "<arg_key:opensource>options</arg_key:opensource><arg_value:opensource>{\"a\":1}</arg_value:opensource>",
++            "<arg_key:opensource>options</arg_key:opensource><arg_value:opensource>{\"b\":2}</arg_value:opensource>",
++            "<arg_key:opensource>text</arg_key:opensource><arg_value:opensource></arg_value:opensource>",
++            "<arg_key:opensource>p\\u0061th</arg_key:opensource><arg_value:opensource>escaped</arg_value:opensource>",
++            "</tool_call:opensource></tool_calls:opensource>"
++        );
++        let mut parser = HyV4ArgumentTagOutput::new(OutputConfig {
++            start: crate::output::tagged::OutputStart::Content,
++            tools: tools.clone(),
++            ..config()
++        });
++        let mut output = Accumulator::new("hy4-complex-dup".into());
++        output.apply(parser.push(Input::Text(complex)).unwrap()).unwrap();
++        output.apply(parser.finish(Termination::Eos).unwrap()).unwrap();
++        output.finish().unwrap();
++        let raw_args = output.message()["tool_calls"][0]["function"]["arguments"]
++            .as_str()
++            .unwrap()
++            .to_owned();
++        assert_eq!(raw_args.matches("\"count\"").count(), 1, "{raw_args}");
++        assert_eq!(raw_args.matches("\"text\"").count(), 1, "{raw_args}");
++        let args: Value = serde_json::from_str(&raw_args).unwrap();
++        assert_eq!(
++            args,
++            json!({
++                "count": 3,
++                "text": "",
++                "enabled": true,
++                "items": [2, 3],
++                "options": {"b": 2},
++                "p\\u0061th": "escaped"
++            })
++        );
++
++        // Duplicate key followed by malformed/empty key still degrades to content without
++        // executing the stale earlier value.
++        for bad_after_dup in [
++            "<tool_calls:opensource><tool_call:opensource>read<arg_key:opensource>path</arg_key:opensource><arg_value:opensource>a.py</arg_value:opensource><arg_key:opensource>path</arg_key:opensource><arg_value:opensource>b.py</arg_value:opensource><arg_key:opensource></arg_key:opensource><arg_value:opensource>c.py</arg_value:opensource></tool_call:opensource></tool_calls:opensource>",
++            "<tool_calls:opensource><tool_call:opensource>read<arg_key:opensource>path</arg_key:opensource><arg_value:opensource>a.py</arg_value:opensource><arg_key:opensource>path</tool_call:opensource></tool_calls:opensource>",
++        ] {
++            let mut parser = HyV4ArgumentTagOutput::new(OutputConfig {
++                start: crate::output::tagged::OutputStart::Content,
++                tools: tools.clone(),
++                ..config()
++            });
++            let mut output = Accumulator::new("hy4-dup-then-bad".into());
++            output.apply(parser.push(Input::Text(bad_after_dup)).unwrap()).unwrap();
++            output.apply(parser.finish(Termination::Eos).unwrap()).unwrap();
++            output.finish().unwrap();
++            let msg = output.message();
++            assert!(msg["tool_calls"].is_null(), "must not execute malformed call: {msg}");
++            assert!(
++                msg["content"]
++                    .as_str()
++                    .is_some_and(|c| c.contains("<arg_value:opensource>a.py</arg_value:opensource>")),
++                "malformed call after dup key must degrade to content: {msg}"
++            );
++        }
++
++        // Non-strict GLM streaming also resolves duplicate nonempty keys last-wins.
++        let glm_wire = "</think><tool_call>run<arg_key>text</arg_key><arg_value>first</arg_value><arg_key>text</arg_key><arg_value>second</arg_value></tool_call>";
++        for split in glm_wire.char_indices().map(|(at, _)| at).chain([glm_wire.len()]) {
++            let mut parser = ArgumentTagOutput::new(config());
++            let mut output = Accumulator::new("glm-dup".into());
++            output.apply(parser.push(Input::Text(&glm_wire[..split])).unwrap()).unwrap();
++            output.apply(parser.push(Input::Text(&glm_wire[split..])).unwrap()).unwrap();
++            output.apply(parser.finish(Termination::Eos).unwrap()).unwrap();
++            output.finish().unwrap();
++            let msg = output.message();
++            assert_eq!(
++                msg["tool_calls"][0]["function"]["arguments"],
++                r#"{"text":"second"}"#,
++                "glm split {split}"
++            );
++        }
++    }
+ }
+diff --git a/helios/src/output/tagged.rs b/helios/src/output/tagged.rs
+index 642673a2..ae5d60e2 100644
+--- a/helios/src/output/tagged.rs
++++ b/helios/src/output/tagged.rs
+@@ -1143,6 +1143,13 @@ impl RawArguments {
+     pub(super) fn insert(&mut self, key: String, value: Box<serde_json::value::RawValue>) {
+         self.0.push((key, value));
+     }
++    pub(super) fn upsert(&mut self, key: String, value: Box<serde_json::value::RawValue>) {
++        if let Some((_, existing)) = self.0.iter_mut().find(|(k, _)| k == &key) {
++            *existing = value;
++        } else {
++            self.0.push((key, value));
++        }
++    }
+     pub(super) fn insert_value(&mut self, key: String, value: &Value) -> Result<()> {
+         let raw = serde_json::value::to_raw_value(value).map_err(|error| {
+             crate::FrontendError::Input(crate::Failure::caused_by(error.to_string(), error))
+@@ -1150,6 +1157,13 @@ impl RawArguments {
+         self.0.push((key, raw));
+         Ok(())
+     }
++    pub(super) fn upsert_value(&mut self, key: String, value: &Value) -> Result<()> {
++        let raw = serde_json::value::to_raw_value(value).map_err(|error| {
++            crate::FrontendError::Input(crate::Failure::caused_by(error.to_string(), error))
++        })?;
++        self.upsert(key, raw);
++        Ok(())
++    }
+     pub(super) fn to_json_string(&self) -> Result<String> {
+         serde_json::to_string(self).map_err(|error| {
+             crate::FrontendError::Input(crate::Failure::caused_by(error.to_string(), error)).into()
+diff --git a/helios/src/server/protocol/tests.rs b/helios/src/server/protocol/tests.rs
+index 1f02bed8..f59a2e67 100644
+--- a/helios/src/server/protocol/tests.rs
++++ b/helios/src/server/protocol/tests.rs
+@@ -5451,43 +5451,68 @@ fn hy_v4_malformed_keys_complete_sse_wire_cleanly_across_chat_messages_and_respo
+     ];
+ 
+     // Synthetic reproductions of malformed non-strict key error patterns (corrupt only -> clean
+-    // stop, 0 tool calls) plus mixed valid+corrupt block (clean tool_calls, only valid call
++    // stop, 0 tool calls), duplicate nonempty keys (last wins -> clean tool_calls, 1 tool call,
++    // no raw content leak), plus mixed valid+corrupt block (clean tool_calls, only valid call
+     // executed).
+-    let cases: &[(&str, &str, usize)] = &[
++    let cases: &[(&str, &str, usize, Option<&str>)] = &[
+         (
+             "unterminated_key",
+             "Plan.</think:opensource>Applying fixes.<tool_calls:opensource><tool_call:opensource>edit<arg_key:opensource>path</tool_call:opensource></tool_calls:opensource>",
+             0,
++            None,
+         ),
+         (
+             "duplicate_key_read",
+             "Read cli.py and card.py.</think:opensource><tool_calls:opensource><tool_call:opensource>read<arg_key:opensource>path</arg_key:opensource><arg_value:opensource>cli.py</arg_value:opensource><arg_key:opensource>path</arg_key:opensource><arg_value:opensource>card.py</arg_value:opensource></tool_call:opensource></tool_calls:opensource>",
+-            0,
++            1,
++            Some(r#"{"path":"card.py"}"#),
+         ),
+         (
+             "empty_key_read",
+             "Read full file.</think:opensource><tool_calls:opensource><tool_call:opensource>read<arg_key:opensource></arg_key:opensource><arg_value:opensource>f.py</arg_value:opensource></tool_call:opensource></tool_calls:opensource>",
+             0,
++            None,
+         ),
+         (
+             "duplicate_key_edit",
+             "Edit file.</think:opensource><tool_calls:opensource><tool_call:opensource>edit<arg_key:opensource>path</arg_key:opensource><arg_value:opensource>a.py</arg_value:opensource><arg_key:opensource>path</arg_key:opensource><arg_value:opensource>b.py</arg_value:opensource></tool_call:opensource></tool_calls:opensource>",
+-            0,
++            1,
++            Some(r#"{"path":"b.py"}"#),
+         ),
+         (
+             "empty_key_no_reasoning",
+             "</think:opensource><tool_calls:opensource><tool_call:opensource>edit<arg_key:opensource></arg_key:opensource><arg_value:opensource>c.py</arg_value:opensource></tool_call:opensource></tool_calls:opensource>",
+             0,
++            None,
+         ),
+         (
+             "mixed_valid_and_corrupt_sibling",
+             "Plan.</think:opensource><tool_calls:opensource><tool_call:opensource>read<arg_key:opensource>path</arg_key:opensource><arg_value:opensource>good.py</arg_value:opensource></tool_call:opensource><tool_call:opensource>edit<arg_key:opensource>unterminated</tool_call:opensource></tool_calls:opensource>",
+             1,
++            Some(r#"{"path":"good.py"}"#),
++        ),
++        (
++            "omp_t02_exact_dupkey_read",
++            "Inspect tests.</think:opensource><tool_calls:opensource><tool_call:opensource>read<arg_key:opensource>path</arg_key:opensource><arg_value:opensource>tests/test_v062_overnight_fixes.py</arg_value:opensource><arg_key:opensource>path</arg_key:opensource><arg_value:opensource>tests/test_v062_overnight_fixes.py:1-200</arg_value:opensource></tool_call:opensource>",
++            1,
++            Some(r#"{"path":"tests/test_v062_overnight_fixes.py:1-200"}"#),
++        ),
++        (
++            "omp_t05_exact_dupkey_read",
++            "Read raw.</think:opensource><tool_calls:opensource><tool_call:opensource>read<arg_key:opensource>path</arg_key:opensource><arg_value:opensource>src/aktor_verify/cli.py</arg_value:opensource><arg_key:opensource>path</arg_key:opensource><arg_value:opensource>:raw</arg_value:opensource></tool_call:opensource>",
++            1,
++            Some(r#"{"path":":raw"}"#),
++        ),
++        (
++            "omp_t08_exact_dupkey_read",
++            "Let's read the full file with raw ranges.</think:opensource><tool_calls:opensource><tool_call:opensource>read<arg_key:opensource>path</arg_key:opensource><arg_value:opensource>skills/x-marketing/scripts/ab_formats.py</arg_value:opensource><arg_key:opensource>path</arg_key:opensource><arg_value:opensource>skills/x-marketing/scripts/ab_formats.py:1-120:raw</arg_value:opensource></tool_call:opensource>",
++            1,
++            Some(r#"{"path":"skills/x-marketing/scripts/ab_formats.py:1-120:raw"}"#),
+         ),
+     ];
+ 
+     for protocol in [Protocol::Chat, Protocol::Messages, Protocol::Responses] {
+-        for &(label, wire, expected_calls) in cases {
++        for &(label, wire, expected_calls, expected_args) in cases {
+             let mut parser = OutputPipeline::new(OutputConfig {
+                 syntax: syntax.clone(),
+                 control_tokens: vec![],
+@@ -5540,6 +5565,20 @@ fn hy_v4_malformed_keys_complete_sse_wire_cleanly_across_chat_messages_and_respo
+                         .as_array()
+                         .map_or(0, Vec::len);
+                     assert_eq!(calls, expected_calls, "{label}");
++                    if let Some(exp_args) = expected_args {
++                        assert_eq!(
++                            resp["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"],
++                            exp_args,
++                            "{label}"
++                        );
++                        let delta_args: String = frames
++                            .iter()
++                            .filter_map(|f| f.data["choices"][0]["delta"]["tool_calls"].as_array())
++                            .flatten()
++                            .filter_map(|tc| tc["function"]["arguments"].as_str())
++                            .collect();
++                        assert_eq!(delta_args, exp_args, "{label} delta.tool_calls mismatch");
++                    }
+                 }
+                 Protocol::Messages => {
+                     let expected_stop = if expected_calls > 0 { "tool_use" } else { "end_turn" };

@@ -6,9 +6,10 @@
       "01-engine-hy-v4-parser.patch",
       "02-engine-budget.patch",
       "03-engine-lock.patch",
-      "04-engine-hy-v4-streaming-fix.patch"
+      "04-engine-hy-v4-streaming-fix.patch",
+      "05-engine-hy-v4-dupkey-fix.patch"
     ],
-    "tree": "ff1ed73cc92133e6a21d8dd3ad033983c9084388"
+    "tree": "3c5a73273bcca45cd0a9b5d73c860e07804691c6"
   },
   "recipes": {
     "repo": "https://github.com/local-inference-lab/hyperflare-blackwell-recipes.git",
@@ -29,6 +30,7 @@
     "02-engine-budget.patch": "e372f04524f97bd0e2a7a670e31d47fc572bf0add55a9bb7f7f13099b7d842aa",
     "03-engine-lock.patch": "0d7af5f2033093f6ada6348e6c3370622d8fa3e76db337bcaab342ac64b0e594",
     "04-engine-hy-v4-streaming-fix.patch": "c947cd2e21238c83a4455c02bedca3bc5781ce4efea7fcde0acee42a46c56ee8",
+    "05-engine-hy-v4-dupkey-fix.patch": "26bbaa3f743e990f5299a78eca8fb796269f213e0a3fa946a376f48bb7531d24",
     "recipes-rtx.patch": "eb2060d78594c1b20ca95a00a5802614710f53b2f3db6bdfef3011e56299f90b",
     "recipes-spark.patch": "a503bba7428a1c942a868cef792c49a9ed94e907538ffc4b5fa21a838bdf8d60"
   }
