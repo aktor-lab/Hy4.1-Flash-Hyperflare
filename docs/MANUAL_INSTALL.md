@@ -45,7 +45,7 @@ mkdir -p "$work/cores" "$work/weights"
 #   recipes_tree=c8cbeb37ae5b84096e177984e6cd2eb8996c0073
 recipes_patch=recipes-rtx.patch
 recipes_tree=4a951d01c2cf730e6fe43c57fbf313f2652281f6
-runtime_tree=7fdf85c26c7765ac75e8c183d96f58ced3a71fee
+runtime_tree=204c7db3041f84a7bb55d96fe6bd476d69658a5e
 
 recipes="$work/hyperflare-recipes"
 runtime="$work/hyperflare-inference"

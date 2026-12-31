@@ -1,8 +1,18 @@
 diff --git a/helios/src/output/argument_tags.rs b/helios/src/output/argument_tags.rs
-index 7e1b0059..fe7b27cf 100644
+index 7e1b0059..dc216247 100644
 --- a/helios/src/output/argument_tags.rs
 +++ b/helios/src/output/argument_tags.rs
-@@ -112,15 +112,11 @@ fn parse_argument_pairs<'a>(
+@@ -28,6 +28,9 @@ pub(crate) const HY_V4_ARGUMENT_MARKERS: [&str; 4] = [
+     "</arg_value:opensource>",
+ ];
+ 
++const HY_V4_MALFORMED_DIAGNOSTIC: &str =
++    "[malformed HyV4 tool call omitted: invalid argument tag syntax]";
++
+ const HY_V4_OUTER_OPEN: &str = "<tool_calls:opensource>";
+ const HY_V4_OUTER_CLOSE: &str = "</tool_calls:opensource>";
+ const HY_V4_CALL_OPEN: &str = "<tool_call:opensource>";
+@@ -112,15 +115,11 @@ fn parse_argument_pairs<'a>(
          if degrade_malformed && key.chars().any(|c| c == '<' || c == '>') {
              return Ok(ParsedCallTail::Malformed);
          }
@@ -20,7 +30,7 @@ index 7e1b0059..fe7b27cf 100644
          }
          let Some(value) = tail.trim_start().strip_prefix(delims.val_open) else {
              if degrade_malformed {
-@@ -139,7 +135,7 @@ fn parse_argument_pairs<'a>(
+@@ -139,7 +138,7 @@ fn parse_argument_pairs<'a>(
          if let Some((parsed, remaining)) = container
              && let Some(next) = remaining.strip_prefix(delims.val_close)
          {
@@ -29,7 +39,7 @@ index 7e1b0059..fe7b27cf 100644
              rest = next;
              continue;
          }
-@@ -147,9 +143,9 @@ fn parse_argument_pairs<'a>(
+@@ -147,9 +146,9 @@ fn parse_argument_pairs<'a>(
              return Ok(ParsedCallTail::IncompleteValue);
          };
          if let Some(raw_json) = strict_nonstring_raw(value, schema.filter(|_| strict)) {
@@ -41,7 +51,22 @@ index 7e1b0059..fe7b27cf 100644
          }
          rest = tail;
      }
-@@ -548,7 +544,7 @@ mod tests {
+@@ -396,6 +395,14 @@ impl ToolDialect for HyV4ArgumentTags {
+         Some((HY_V4_CALL_OPEN, HY_V4_CALL_CLOSE));
+     const RECOVER_MALFORMED_AS_CONTENT: bool = true;
+ 
++    fn malformed_diagnostic(raw: &str) -> Option<String> {
++        if raw.contains(HY_V4_CALL_OPEN) || raw.contains(HY_V4_OUTER_OPEN) {
++            Some(HY_V4_MALFORMED_DIAGNOSTIC.to_owned())
++        } else {
++            None
++        }
++    }
++
+     fn parse(body: &str, tools: &[Value]) -> Result<Vec<(String, String)>> {
+         match Self::parse_body(body, tools, false, false, false)? {
+             Candidate::Complete(calls) => Ok(calls),
+@@ -548,7 +555,7 @@ mod tests {
          for body in [
              "",
              "run<arg_key></arg_key><arg_value>x</arg_value>",
@@ -50,7 +75,7 @@ index 7e1b0059..fe7b27cf 100644
              "run<arg_key>text</arg_key><arg_value>unfinished",
              "run<arg_key>x</arg_key>text",
          ] {
-@@ -557,6 +553,39 @@ mod tests {
+@@ -557,6 +564,39 @@ mod tests {
                  "{body}"
              );
          }
@@ -90,7 +115,7 @@ index 7e1b0059..fe7b27cf 100644
      }
  
      #[test]
-@@ -846,7 +875,7 @@ mod tests {
+@@ -846,7 +886,7 @@ mod tests {
              "</think><tool_call>run<arg_key>text</arg_key><arg_value>ok</arg_value><arg_key>count",
              "</think><tool_call>run<arg_key>text</arg_key><arg_value>ok</arg_value><arg_key>count</arg_key><arg_value>2",
              "</think><tool_call>run<arg_key></arg_key><arg_value>a</arg_value>",
@@ -99,7 +124,7 @@ index 7e1b0059..fe7b27cf 100644
              "</think><tool_call>run<arg_key>text</arg_key><arg_value>a</arg_value><tool_call>run<arg_key>text</arg_key><arg_value>b</arg_value>",
          ] {
              for split in incomplete.char_indices().map(|(at, _)| at) {
-@@ -1489,10 +1518,8 @@ mod tests {
+@@ -1489,10 +1529,8 @@ mod tests {
  
          // Synthetic reproductions of malformed non-strict argument key error patterns:
          // 1) unterminated argument key (missing </arg_key:opensource> mid-stream and at EOS)
@@ -112,7 +137,7 @@ index 7e1b0059..fe7b27cf 100644
          let five_repros: &[(&str, &str, &str)] = &[
              (
                  "unterminated_key_midstream",
-@@ -1509,21 +1536,11 @@ mod tests {
+@@ -1509,21 +1547,11 @@ mod tests {
                  "Check guard.</think:opensource><tool_calls:opensource><tool_call:opensource>edit<arg_key:opensource>path",
                  "Check guard.",
              ),
@@ -134,7 +159,20 @@ index 7e1b0059..fe7b27cf 100644
              (
                  "whitespace_key_no_reasoning",
                  "</think:opensource><tool_calls:opensource><tool_call:opensource>edit<arg_key:opensource>   </arg_key:opensource><arg_value:opensource>executor.py</arg_value:opensource></tool_call:opensource></tool_calls:opensource>",
-@@ -1579,13 +1596,13 @@ mod tests {
+@@ -1573,19 +1601,24 @@ mod tests {
+                     "{label} split {split} must not execute corrupt tool call: {msg}"
+                 );
+                 assert!(
+-                    msg["content"].as_str().is_some_and(|c| !c.is_empty()),
+-                    "{label} split {split} should retain unexecuted text in content"
++                    msg["content"]
++                        .as_str()
++                        .is_some_and(|c| c.contains(HY_V4_MALFORMED_DIAGNOSTIC)
++                            && !c.contains("<tool_call")
++                            && !c.contains("<arg_key")
++                            && !c.contains("<arg_value")),
++                    "{label} split {split} should emit safe diagnostic without raw markers: {msg}"
+                 );
              }
          }
  
@@ -150,8 +188,14 @@ index 7e1b0059..fe7b27cf 100644
              "<tool_call:opensource>read<arg_key:opensource>path</arg_key:opensource><arg_value:opensource>third.py</arg_value:opensource></tool_call:opensource>",
              "</tool_calls:opensource>"
          );
-@@ -1653,11 +1670,11 @@ mod tests {
-             assert!(msg["content"].as_str().unwrap().contains("broken"));
+@@ -1650,14 +1683,16 @@ mod tests {
+             assert_eq!(calls.len(), 1, "split {split}");
+             assert_eq!(calls[0]["function"]["name"], "read");
+             assert_eq!(calls[0]["function"]["arguments"], r#"{"path":"ok.py"}"#);
+-            assert!(msg["content"].as_str().unwrap().contains("broken"));
++            let content = msg["content"].as_str().unwrap();
++            assert!(content.contains(HY_V4_MALFORMED_DIAGNOSTIC), "{content}");
++            assert!(!content.contains("<tool_call") && !content.contains("<arg_key") && !content.contains("broken"), "{content}");
          }
  
 -        // Strict tool with malformed key must still return Err and never degrade silently.
@@ -164,10 +208,14 @@ index 7e1b0059..fe7b27cf 100644
          ] {
              let mut parser = HyV4ArgumentTagOutput::new(OutputConfig {
                  start: crate::output::tagged::OutputStart::Content,
-@@ -1844,4 +1861,334 @@ mod tests {
-             assert_eq!(msg["content"], loose_wire);
-         }
-     }
+@@ -1841,7 +1876,478 @@ mod tests {
+                 msg["tool_calls"].is_null(),
+                 "non-strict incomplete call must not execute tool: {msg}"
+             );
+-            assert_eq!(msg["content"], loose_wire);
++            assert_eq!(msg["content"], HY_V4_MALFORMED_DIAGNOSTIC);
++        }
++    }
 +
 +    #[test]
 +    fn hy_v4_duplicate_nonempty_keys_last_wins_exact_omp_payloads_and_streaming() {
@@ -350,11 +398,14 @@ index 7e1b0059..fe7b27cf 100644
 +            output.finish().unwrap();
 +            let msg = output.message();
 +            assert!(msg["tool_calls"].is_null(), "must not execute malformed call: {msg}");
++            let content = msg["content"].as_str().unwrap_or("");
 +            assert!(
-+                msg["content"]
-+                    .as_str()
-+                    .is_some_and(|c| c.contains("<arg_value:opensource>a.py</arg_value:opensource>")),
-+                "malformed call after dup key must degrade to content: {msg}"
++                content.contains(HY_V4_MALFORMED_DIAGNOSTIC)
++                    && !content.contains("<tool_call")
++                    && !content.contains("<arg_key")
++                    && !content.contains("<arg_value")
++                    && !content.contains("a.py"),
++                "malformed call after dup key must emit safe diagnostic without raw markers/payload: {msg}"
 +            );
 +        }
 +
@@ -480,7 +531,7 @@ index 7e1b0059..fe7b27cf 100644
 +                json!({"text":"second", "count":2, "options":{"b":2}}),
 +                "strict hy4 split {split}"
 +            );
-+        }
+         }
 +
 +        // Strict duplicate key followed by unclosed call or empty key still errors fail-closed.
 +        for bad_strict_dup in [
@@ -498,12 +549,245 @@ index 7e1b0059..fe7b27cf 100644
 +            assert!(res.is_err(), "strict invalid dup must error: {bad_strict_dup}");
 +        }
 +    }
++
++    #[test]
++    fn hy_v4_t02_t11_unclosed_edit_keys_emit_safe_diagnostic_zero_markers_and_preserve_prose_and_siblings() {
++        let syntax = hy_v4_syntax(vec!["<tool_calls:opensource>".into()]);
++        let tools = vec![
++            json!({"type":"function", "function": {
++                "name":"edit",
++                "parameters":{"type":"object", "properties":{"input":{"type":"string"}}}
++            }}),
++            json!({"type":"function", "function": {
++                "name":"read",
++                "parameters":{"type":"object", "properties":{"path":{"type":"string"}}}
++            }}),
++            json!({"type":"function", "function": {
++                "name":"strict_edit", "strict":true,
++                "parameters":{"type":"object", "additionalProperties":false, "required":["input"],
++                    "properties":{"input":{"type":"string"}}}
++            }}),
++        ];
++
++        // Exact shapes reproduced from MC674 omp t02 and t11 (unclosed <arg_key:opensource>rep\n...)
++        let cases: &[(&str, &str, &str, &str)] = &[
++            (
++                "t02_unclosed_edit_key_unclosed_outer",
++                concat!(
++                    "Thinking.</think:opensource>",
++                    "Now I have a clear picture of all three bugs. Let me apply the fixes, starting with `bench_kernel.py`.",
++                    "<tool_calls:opensource><tool_call:opensource>edit",
++                    "<arg_key:opensource>input</arg_key:opensource>",
++                    "<arg_value:opensource>@@:open src/cuda_xray/bench_kernel.py\n@@:find\ndef f(): pass</arg_value:opensource>",
++                    "<arg_key:opensource>rep\ndef _build_odd_tail_fuzz_cases() -> list:\n    pass</arg_value:opensource>",
++                    "</tool_call:opensource>"
++                ),
++                "Now I have a clear picture of all three bugs. Let me apply the fixes, starting with `bench_kernel.py`.",
++                "",
++            ),
++            (
++                "t11_unclosed_edit_key_closed_outer_with_trailing_prose",
++                concat!(
++                    "Plan.</think:opensource>",
++                    "Now I'll apply the fixes across the four implementation files.",
++                    "<tool_calls:opensource><tool_call:opensource>edit",
++                    "<arg_key:opensource>input</arg_key:opensource>",
++                    "<arg_value:opensource>@@:open tools/convert/arch/__init__.py\n@@:find\n    def check(self): pass\n</arg_value:opensource>",
++                    "<arg_key:opensource>rep\n    def split_source(self): pass\n</arg_value:opensource>",
++                    "</tool_call:opensource></tool_calls:opensource>",
++                    " Done."
++                ),
++                "Now I'll apply the fixes across the four implementation files.",
++                " Done.",
++            ),
++        ];
++
++        for &(label, wire, leading_prose, trailing_prose) in cases {
++            for split in wire.char_indices().map(|(at, _)| at).chain([wire.len()]) {
++                let mut parser = crate::output::OutputPipeline::new(crate::output::OutputConfig {
++                    syntax: syntax.clone(),
++                    control_tokens: vec![],
++                    content: OutputConfig {
++                        structured: false,
++                        start: crate::output::tagged::OutputStart::Reasoning,
++                        tools: tools.clone(),
++                    },
++                });
++                let mut output = Accumulator::new(label.into());
++                output.apply(parser.push(Input::Text(&wire[..split])).unwrap()).unwrap();
++                output.apply(parser.push(Input::Text(&wire[split..])).unwrap()).unwrap();
++                output.apply(parser.finish(Termination::Eos).unwrap()).unwrap();
++                output.finish().unwrap();
++                let msg = output.message();
++                assert!(msg["tool_calls"].is_null(), "{label} split {split} must not partially execute: {msg}");
++                let content = msg["content"].as_str().unwrap_or("");
++                assert!(content.starts_with(leading_prose), "{label} split {split} lost leading prose: {content:?}");
++                assert!(content.ends_with(trailing_prose), "{label} split {split} lost trailing prose: {content:?}");
++                assert!(content.contains(HY_V4_MALFORMED_DIAGNOSTIC), "{label} split {split} missing diagnostic: {content:?}");
++                for forbidden in [
++                    "<tool_calls:opensource>",
++                    "</tool_calls:opensource>",
++                    "<tool_call:opensource>",
++                    "</tool_call:opensource>",
++                    "<arg_key:opensource>",
++                    "</arg_key:opensource>",
++                    "<arg_value:opensource>",
++                    "</arg_value:opensource>",
++                    "@@:open",
++                    "_build_odd_tail_fuzz_cases",
++                    "split_source",
++                ] {
++                    assert!(
++                        !content.contains(forbidden),
++                        "{label} split {split} leaked forbidden marker/payload {forbidden:?}: {content:?}"
++                    );
++                }
++            }
++        }
++
++        // Literal prose mentioning HyV4 tags without a recognized tool envelope stays verbatim.
++        let prose = "Plan.</think:opensource>Use <tool_calls:opensource> and <tool_call:opensource> in documentation.";
++        for split in prose.char_indices().map(|(at, _)| at).chain([prose.len()]) {
++            let mut parser = crate::output::OutputPipeline::new(crate::output::OutputConfig {
++                syntax: syntax.clone(),
++                control_tokens: vec![],
++                content: OutputConfig {
++                    structured: false,
++                    start: crate::output::tagged::OutputStart::Reasoning,
++                    tools: tools.clone(),
++                },
++            });
++            let mut output = Accumulator::new("hy4-literal-prose".into());
++            output.apply(parser.push(Input::Text(&prose[..split])).unwrap()).unwrap();
++            output.apply(parser.push(Input::Text(&prose[split..])).unwrap()).unwrap();
++            output.apply(parser.finish(Termination::Eos).unwrap()).unwrap();
++            output.finish().unwrap();
++            let msg = output.message();
++            assert!(msg["tool_calls"].is_null());
++            assert_eq!(
++                msg["content"],
++                "Use <tool_calls:opensource> and <tool_call:opensource> in documentation.",
++                "literal prose split {split}"
++            );
++        }
++
++        // Strict HyV4 with unclosed edit key still errors fail-closed.
++        let strict_unclosed = concat!(
++            "<tool_calls:opensource><tool_call:opensource>strict_edit",
++            "<arg_key:opensource>input</arg_key:opensource><arg_value:opensource>a</arg_value:opensource>",
++            "<arg_key:opensource>rep\nb</arg_value:opensource></tool_call:opensource></tool_calls:opensource>"
++        );
++        let mut strict_parser = HyV4ArgumentTagOutput::new(OutputConfig {
++            start: crate::output::tagged::OutputStart::Content,
++            tools: tools.clone(),
++            ..config()
++        });
++        let res = strict_parser
++            .push(Input::Text(strict_unclosed))
++            .and_then(|_| strict_parser.finish(Termination::Eos));
++        assert!(res.is_err(), "strict unclosed key must error fail-closed");
+     }
  }
 diff --git a/helios/src/output/tagged.rs b/helios/src/output/tagged.rs
-index 642673a2..ae5d60e2 100644
+index 642673a2..b5f302d3 100644
 --- a/helios/src/output/tagged.rs
 +++ b/helios/src/output/tagged.rs
-@@ -1143,6 +1143,13 @@ impl RawArguments {
+@@ -57,6 +57,12 @@ pub trait ToolDialect {
+     /// `parse_eos_fallback` so they degrade to plain content instead of aborting
+     /// the stream with an error.
+     const RECOVER_MALFORMED_AS_CONTENT: bool = false;
++    /// Optional safe diagnostic text emitted instead of raw malformed tool markup
++    /// when a recognized non-strict tool envelope degrades to content. Returning
++    /// `None` preserves the raw text fallback.
++    fn malformed_diagnostic(_raw: &str) -> Option<String> {
++        None
++    }
+     fn parse(body: &str, tools: &[Value]) -> Result<Vec<(String, String)>>;
+     /// Evaluates whether `body` before a candidate closing tag completes a call,
+     /// sits inside an open JSON string (`Candidate::InJsonString`), sits inside
+@@ -309,6 +315,21 @@ fn select_candidate(
+ }
+ 
+ impl<D: ToolDialect> TaggedTools<D> {
++    fn push_malformed(&mut self, events: &mut Vec<Event>, raw: String) {
++        if raw.is_empty() {
++            return;
++        }
++        let len = raw.len();
++        let span = self.start..self.start + len;
++        self.start += len;
++        if let Some(diagnostic) = D::malformed_diagnostic(&raw) {
++            self.content_spans.push(None);
++            events.push(Event::Content(diagnostic));
++        } else {
++            self.content_spans.push(Some(span));
++            events.push(Event::Content(raw));
++        }
++    }
+     fn eos_decision(&self, cause: Termination) -> EosDecision {
+         if matches!(
+             cause,
+@@ -466,12 +487,7 @@ impl<D: ToolDialect> ToolCallParser for TaggedTools<D> {
+                 Candidate::Malformed => {
+                     let mut raw = std::mem::take(&mut self.opened_with);
+                     raw.push_str(&self.buffer[..self.search_from]);
+-                    if !raw.is_empty() {
+-                        let span = self.start..self.start + raw.len();
+-                        self.start += raw.len();
+-                        self.content_spans.push(Some(span));
+-                        prefix_events.push(Event::Content(raw));
+-                    }
++                    self.push_malformed(&mut prefix_events, raw);
+                     self.buffer.drain(..self.search_from);
+                     self.search_from = 0;
+                     self.in_json_string = false;
+@@ -483,12 +499,7 @@ impl<D: ToolDialect> ToolCallParser for TaggedTools<D> {
+                 Candidate::MalformedPrefix(prefix_len) if prefix_len > 0 && prefix_len < end => {
+                     let mut raw = std::mem::take(&mut self.opened_with);
+                     raw.push_str(&self.buffer[..prefix_len]);
+-                    if !raw.is_empty() {
+-                        let span = self.start..self.start + raw.len();
+-                        self.start += raw.len();
+-                        self.content_spans.push(Some(span));
+-                        prefix_events.push(Event::Content(raw));
+-                    }
++                    self.push_malformed(&mut prefix_events, raw);
+                     self.buffer.drain(..prefix_len);
+                     self.search_from = 0;
+                     self.in_json_string = false;
+@@ -498,12 +509,7 @@ impl<D: ToolDialect> ToolCallParser for TaggedTools<D> {
+                 Candidate::MalformedPrefix(_) => {
+                     let mut raw = std::mem::take(&mut self.opened_with);
+                     raw.push_str(&self.buffer[..self.search_from]);
+-                    if !raw.is_empty() {
+-                        let span = self.start..self.start + raw.len();
+-                        self.start += raw.len();
+-                        self.content_spans.push(Some(span));
+-                        prefix_events.push(Event::Content(raw));
+-                    }
++                    self.push_malformed(&mut prefix_events, raw);
+                     self.buffer.drain(..self.search_from);
+                     self.search_from = 0;
+                     self.in_json_string = false;
+@@ -546,14 +552,9 @@ impl<D: ToolDialect> ToolCallParser for TaggedTools<D> {
+                 None => {
+                     let mut raw = std::mem::take(&mut self.opened_with);
+                     raw.push_str(&body);
+-                    if raw.is_empty() {
+-                        Ok(vec![])
+-                    } else {
+-                        let span = self.start..self.start + raw.len();
+-                        self.start += raw.len();
+-                        self.content_spans.push(Some(span));
+-                        Ok(vec![Event::Content(raw)])
+-                    }
++                    let mut events = Vec::new();
++                    self.push_malformed(&mut events, raw);
++                    Ok(events)
+                 }
+             },
+         }
+@@ -1143,6 +1144,13 @@ impl RawArguments {
      pub(super) fn insert(&mut self, key: String, value: Box<serde_json::value::RawValue>) {
          self.0.push((key, value));
      }
@@ -517,7 +801,7 @@ index 642673a2..ae5d60e2 100644
      pub(super) fn insert_value(&mut self, key: String, value: &Value) -> Result<()> {
          let raw = serde_json::value::to_raw_value(value).map_err(|error| {
              crate::FrontendError::Input(crate::Failure::caused_by(error.to_string(), error))
-@@ -1150,6 +1157,13 @@ impl RawArguments {
+@@ -1150,6 +1158,13 @@ impl RawArguments {
          self.0.push((key, raw));
          Ok(())
      }
@@ -532,7 +816,7 @@ index 642673a2..ae5d60e2 100644
          serde_json::to_string(self).map_err(|error| {
              crate::FrontendError::Input(crate::Failure::caused_by(error.to_string(), error)).into()
 diff --git a/helios/src/server/protocol/tests.rs b/helios/src/server/protocol/tests.rs
-index 1f02bed8..f59a2e67 100644
+index 1f02bed8..19be32fd 100644
 --- a/helios/src/server/protocol/tests.rs
 +++ b/helios/src/server/protocol/tests.rs
 @@ -5451,43 +5451,68 @@ fn hy_v4_malformed_keys_complete_sse_wire_cleanly_across_chat_messages_and_respo
@@ -609,7 +893,7 @@ index 1f02bed8..f59a2e67 100644
              let mut parser = OutputPipeline::new(OutputConfig {
                  syntax: syntax.clone(),
                  control_tokens: vec![],
-@@ -5540,6 +5565,20 @@ fn hy_v4_malformed_keys_complete_sse_wire_cleanly_across_chat_messages_and_respo
+@@ -5540,6 +5565,34 @@ fn hy_v4_malformed_keys_complete_sse_wire_cleanly_across_chat_messages_and_respo
                          .as_array()
                          .map_or(0, Vec::len);
                      assert_eq!(calls, expected_calls, "{label}");
@@ -626,6 +910,20 @@ index 1f02bed8..f59a2e67 100644
 +                            .filter_map(|tc| tc["function"]["arguments"].as_str())
 +                            .collect();
 +                        assert_eq!(delta_args, exp_args, "{label} delta.tool_calls mismatch");
++                    } else {
++                        let content = resp["choices"][0]["message"]["content"]
++                            .as_str()
++                            .unwrap_or("");
++                        assert!(
++                            content.contains("[malformed HyV4 tool call omitted: invalid argument tag syntax]"),
++                            "{label} missing safe diagnostic: {content:?}"
++                        );
++                        assert!(
++                            !content.contains("<tool_call")
++                                && !content.contains("<arg_key")
++                                && !content.contains("<arg_value"),
++                            "{label} leaked raw HyV4 marker: {content:?}"
++                        );
 +                    }
                  }
                  Protocol::Messages => {
